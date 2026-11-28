@@ -65,6 +65,17 @@ readable with our login. Fast (~6s for a full grouped scan).
   if it has received in RP.
 - Not wired into the pipeline - `InTransitQty` still comes from the manual file (see
   `open-questions.md`).
+- **`scripts/in-transit-from-sap.js`** (2026-11-28, Wesley's rules) builds a full in-transit per
+  store/item, read-only, to `Claude_results/<date>-In_Transit_from_SAP.csv`: (1) ordered, not
+  shipped = open qty on open lines of open, non-cancelled HDQ store sales orders (customer
+  `C00` + store code, `C00470` web orders excluded) with **no** delivery yet; plus (2) shipped, not
+  received = this view's `'HDQ -> Store'` / `'In transit'` rows. Open lines left on a sales order
+  that already has a delivery are not counted (mostly short-picks). Only ~14% of in-transit units
+  sit on still-open sales orders - fully shipped orders close while the goods are still on the
+  road - so in-transit must come from the delivery side, not the order status. `--replenishment-items`
+  limits to `ItemReplenishment`; `--compare` diffs against `StoreItemInventory` (use it the same
+  Friday the manual file is built - a week apart, nearly everything differs). 11/28 run: 9,377 +
+  84,272 = 93,649 units, 21,863 rows, 129 stores.
 
 ## Objects we own, in `EBTAI`
 

@@ -809,3 +809,7 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
   `data-sources.md`; whether to replace the manual in-transit is open in `open-questions.md`.
   Pipeline unchanged.
 - Decision (Wesley, same day): keep the manual in-transit for now; no pipeline change.
+- Built `scripts/in-transit-from-sap.js` (Wesley's rules: open store sales orders with no delivery
+  count their open qty; deliveries count until received, whatever the order's status; leftover
+  open lines after a delivery don't count). Read-only CSV output with an optional compare against
+  the manual file; pipeline still uses the manual file. See `data-sources.md`.
