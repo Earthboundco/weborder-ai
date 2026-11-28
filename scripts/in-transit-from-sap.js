@@ -1,5 +1,7 @@
-// THE source for in-transit qty per store/item - any in-transit question, not only the weborder
-// (Wesley, 2026-11-28). Live from SAP (HANA). Wesley's rules:
+// THE source for in-transit AND on-hand + in-transit per store/item - every project, question or
+// inquiry, not only the weborder (Wesley, 2026-11-28). Live from SAP (HANA) + Retail Pro on-hand.
+// On-hand sources: see getOnHand() below (stores = INVN_SBS_QTY_V, 470 = OITW, HDQ = OITW
+// on-hand - committed). In-transit rules:
 //
 //   1. Ordered, not shipped: open qty on OPEN lines of OPEN, non-cancelled store sales orders
 //      (ORDR/RDR1, ship-from HDQ, customer C00 + store code) that have NO delivery yet. The stock
@@ -26,7 +28,14 @@
 // CLI:
 //   node scripts/in-transit-from-sap.js [--item 98113,98114] [--store 390,462]
 //        [--replenishment-items] [--detail] [--out file.csv] [--compare]
-//   --item / --store       filter (comma-separated); no filter = whole chain
+//   node scripts/in-transit-from-sap.js --fill-grid <grid.xlsx> [--out out.xlsx]
+//
+//   --item / --store       filter (comma-separated); no filter = whole chain. Store HDQ allowed
+//                          with --onhand
+//   --onhand               add OnHand and OnHandPlusInTransit (on-hand + in-transit answers)
+//   --fill-grid file.xlsx  fill a store x item grid (items col A, store codes row 1, HDQ optional)
+//                          with on-hand + in-transit; input untouched, output defaults to
+//                          Desktop\Claude files\<MM-DD-YY>-<name>.xlsx
 //   --replenishment-items  only items in EBTAI.ItemReplenishment
 //   --no-rp-check          skip the Retail Pro vs SAP received check (rule 4)
 //   --detail               also list the SAP documents behind each number (sales orders /
@@ -40,6 +49,8 @@
 //   const { rows, docs } = await getInTransit({ items: ['98113'], stores: ['390'], detail: true });
 //   rows: { StoreCode, ItemCode, OrderedNotShipped, ShippedNotReceived, InTransitQty, ReceivedInRPNotSAP }
 //   docs (detail only): { Type, StoreCode, ItemCode, DocNum, DocDate, DueOrGR, Qty }
+//   const oh = await getOnHand({ items, stores });   // Map "store|item" -> on-hand
+//   const res = await fillGrid('in.xlsx', 'out.xlsx'); // totals, negatives, warnings
 //   Caller closes the connections (closeHana() from hana.js).
 require('dotenv').config({ quiet: true });
 const fs = require('fs');
@@ -208,6 +219,88 @@ async function getInTransit({ items = [], stores = [], replenishmentItems = fals
   return { rows, docs, warnings };
 }
 
+// On-hand per store/item, same sources as every on-hand + in-transit answer (Wesley, 2026-11-28):
+//   stores  -> EBT.dbo.INVN_SBS_QTY_V (Retail Pro), summed per store/item, rounded
+//   470     -> HANA OITW warehouse '470' (470's real stock isn't in INVN_SBS_QTY_V)
+//   HDQ     -> OITW 'HDQ' OnHand - IsCommited (committed stock is already counted as
+//              in-transit "ordered, not shipped" at the stores - full on-hand would double it)
+// Negative values are kept as they are. Returns Map "store|item" -> qty (only nonzero entries).
+async function getOnHand({ items = [], stores = [] } = {}) {
+  items = cleanCodes(items, 'item');
+  stores = (stores || []).map(s => String(s).trim().toUpperCase()).filter(Boolean);
+  for (const s of stores) if (s !== 'HDQ' && !/^\d+$/.test(s)) throw new Error(`Bad store "${s}"`);
+  const want = s => !stores.length || stores.includes(s);
+  const pool = await getPool();
+  const oh = new Map();
+  const chunks = items.length ? Array.from({ length: Math.ceil(items.length / 1500) }, (_, i) => items.slice(i * 1500, i * 1500 + 1500)) : [null];
+  const storeNums = stores.filter(s => /^\d+$/.test(s) && s !== '470');
+  for (const ch of chunks) {
+    if (!stores.length || storeNums.length) {
+      (await pool.request().query(`SELECT d.[Code #] AS sc, v.ITEM_NO AS it, SUM(v.QTY) AS q
+          FROM [EBT].[dbo].[INVN_SBS_QTY_V] v JOIN [EBT].[dbo].[Store Directory] d ON d.[ID #] = v.STORE_NO
+          WHERE d.[Code #] NOT IN ('000', '470') ${ch ? `AND v.ITEM_NO IN (${list(ch)})` : ''}
+            ${storeNums.length ? `AND d.[Code #] IN (${list(storeNums)})` : ''}
+          GROUP BY d.[Code #], v.ITEM_NO HAVING SUM(v.QTY) <> 0`)).recordset
+        .forEach(r => { const q = Math.round(Number(r.q) || 0); if (q) oh.set(`${String(r.sc).trim()}|${String(r.it).trim()}`, q); });
+    }
+    const whs = ['470', 'HDQ'].filter(want);
+    if (whs.length) {
+      (await hanaQuery(`SELECT "WhsCode" AS "W", "ItemCode" AS "I", "OnHand" AS "OH", "IsCommited" AS "C" FROM EARTHBOUND.OITW
+          WHERE "WhsCode" IN (${list(whs)}) ${ch ? `AND "ItemCode" IN (${list(ch)})` : 'AND ("OnHand" <> 0 OR "IsCommited" <> 0)'}`))
+        .forEach(r => {
+          const q = Math.round(r.W === 'HDQ' ? Number(r.OH) - Number(r.C) : Number(r.OH));
+          if (q) oh.set(`${r.W}|${r.I}`, q);
+        });
+    }
+  }
+  return oh;
+}
+
+// Fill a store x item grid (items down column A from row 2, store codes - and optionally HDQ -
+// across row 1 from column B) with on-hand + in-transit. Never touches the input file; writes
+// outFile (default Desktop\Claude files\<MM-DD-YY>-<input name>.xlsx, with -2, -3... if taken).
+async function fillGrid(inFile, outFile) {
+  const ExcelJS = require('exceljs');
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.readFile(inFile);
+  const ws = wb.worksheets[0];
+  const cols = [];
+  ws.getRow(1).eachCell((c, col) => { if (col > 1) cols.push([col, String(c.value).trim().toUpperCase()]); });
+  const items = [];
+  for (let r = 2; r <= ws.rowCount; r++) {
+    const v = ws.getCell(r, 1).value;
+    if (v !== null && v !== undefined && String(v).trim() !== '') items.push([r, String(v).trim()]);
+  }
+  const itemCodes = [...new Set(items.map(i => i[1]))];
+  const oh = await getOnHand({ items: itemCodes });
+  const { rows, warnings } = await getInTransit({ items: itemCodes });
+  const it = new Map(rows.map(r => [`${r.StoreCode}|${r.ItemCode}`, r]));
+  const colSet = new Set(cols.map(c => c[1]));
+  const t = { onHand: 0, ordered: 0, shipped: 0, hdq: 0 };
+  const neg = [];
+  for (const [r, item] of items) {
+    for (const [c, sc] of cols) {
+      const k = `${sc}|${item}`, a = oh.get(k) || 0, x = it.get(k);
+      const o = x ? x.OrderedNotShipped : 0, s = x ? x.ShippedNotReceived : 0;
+      ws.getCell(r, c).value = a + o + s;
+      if (sc === 'HDQ') { t.hdq += a; continue; }
+      t.onHand += a; t.ordered += o; t.shipped += s;
+      if (a + o + s < 0) neg.push(`${sc}/${item}=${a + o + s}`);
+    }
+  }
+  const missed = rows.filter(r => !colSet.has(r.StoreCode));
+  if (!outFile) {
+    const base = `${datePrefix()}-${path.basename(inFile, path.extname(inFile))}`;
+    outFile = path.join(CLAUDE_FILES, `${base}.xlsx`);
+    for (let n = 2; fs.existsSync(outFile); n++) outFile = path.join(CLAUDE_FILES, `${base}-${n}.xlsx`);
+  }
+  if (path.resolve(outFile).toLowerCase() === path.resolve(inFile).toLowerCase()) throw new Error('Output would overwrite the input file');
+  await wb.xlsx.writeFile(outFile);
+  return { outFile, items: items.length, columns: cols.length, hasHDQ: colSet.has('HDQ'), ...t,
+    storeTotal: t.onHand + t.ordered + t.shipped, negatives: neg,
+    inTransitNotInGrid: missed.reduce((a, r) => a + r.InTransitQty, 0), warnings };
+}
+
 function writeCsv(file, headers, rows) {
   const esc = v => (v === null || v === undefined ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
   fs.writeFileSync(file, [headers.join(','), ...rows.map(r => headers.map(h => esc(r[h])).join(','))].join('\r\n') + '\r\n', 'utf8');
@@ -223,17 +316,48 @@ async function cli() {
   const args = process.argv.slice(2);
   const val = f => { const i = args.indexOf(f); return i !== -1 ? args[i + 1] : null; };
   const split = v => (v ? v.split(',') : []);
+
+  const grid = val('--fill-grid');
+  if (grid) {
+    const r = await fillGrid(path.resolve(grid), val('--out') ? path.resolve(val('--out')) : null);
+    console.log(`Filled ${r.items} items x ${r.columns} columns with on-hand + in-transit -> ${r.outFile}`);
+    console.log(`  Stores: on-hand ${r.onHand} + ordered, not shipped ${r.ordered} + shipped, not received ${r.shipped} = ${r.storeTotal}`);
+    if (r.hasHDQ) console.log(`  HDQ (on-hand - committed): ${r.hdq}`);
+    if (r.inTransitNotInGrid) console.log(`  In-transit to stores not in the grid (left out): ${r.inTransitNotInGrid}`);
+    if (r.negatives.length) console.log(`  ${r.negatives.length} negative cells (kept): ${r.negatives.slice(0, 30).join(', ')}${r.negatives.length > 30 ? ' ...' : ''}`);
+    for (const w of r.warnings) console.warn('WARNING: ' + w);
+    return;
+  }
+
+  const storeArg = split(val('--store')).map(s => s.trim().toUpperCase());
   const { rows, docs, warnings } = await getInTransit({
-    items: split(val('--item')), stores: split(val('--store')),
+    items: split(val('--item')), stores: storeArg.filter(s => s !== 'HDQ'),
     replenishmentItems: args.includes('--replenishment-items'), detail: args.includes('--detail'), rpCheck: !args.includes('--no-rp-check'),
   });
+  if (storeArg.length && storeArg.every(s => s === 'HDQ')) rows.length = 0;
 
-  const sum = k => rows.reduce((a, r) => a + r[k], 0);
-  console.log(`In-transit from SAP as of ${new Date().toLocaleString()}`);
+  if (args.includes('--onhand')) {
+    const oh = await getOnHand({ items: split(val('--item')), stores: storeArg });
+    const byKey = new Map(rows.map(r => [`${r.StoreCode}|${r.ItemCode}`, r]));
+    for (const [k, q] of oh) {
+      if (!byKey.has(k)) {
+        const [StoreCode, ItemCode] = k.split('|');
+        const r = { StoreCode, ItemCode, OrderedNotShipped: 0, ShippedNotReceived: 0, ReceivedInRPNotSAP: 0, InTransitQty: 0 };
+        byKey.set(k, r); rows.push(r);
+      }
+    }
+    for (const r of rows) { r.OnHand = oh.get(`${r.StoreCode}|${r.ItemCode}`) || 0; r.OnHandPlusInTransit = r.OnHand + r.InTransitQty; }
+    rows.sort((a, b) => a.StoreCode.localeCompare(b.StoreCode) || Number(a.ItemCode) - Number(b.ItemCode));
+  }
+
+  const sum = k => rows.reduce((a, r) => a + (r[k] || 0), 0);
+  console.log(`${args.includes('--onhand') ? 'On-hand + in-transit' : 'In-transit'} from SAP as of ${new Date().toLocaleString()}`);
+  if (args.includes('--onhand')) console.log(`  On-hand:               ${sum('OnHand')}${storeArg.includes('HDQ') || !storeArg.length ? ' (HDQ = on-hand - committed)' : ''}`);
   console.log(`  Ordered, not shipped:  ${sum('OrderedNotShipped')}`);
   console.log(`  Shipped, not received: ${sum('ShippedNotReceived')}`);
   if (rows.some(r => r.ReceivedInRPNotSAP)) console.log(`  (not counted - received in RP, not in SAP: ${sum('ReceivedInRPNotSAP')})`);
   console.log(`  Total in-transit:      ${sum('InTransitQty')} units, ${rows.length} store/item rows, ${new Set(rows.map(r => r.StoreCode)).size} stores`);
+  if (args.includes('--onhand')) console.log(`  On-hand + in-transit:  ${sum('OnHandPlusInTransit')}`);
   for (const w of warnings) console.warn('WARNING: ' + w);
   if (rows.length && rows.length <= 200) console.table(rows);
   else if (rows.length) console.log(`(${rows.length} rows - not printed; use --item/--store to narrow, or --out to save)`);
@@ -244,7 +368,8 @@ async function cli() {
 
   const out = val('--out');
   if (out) {
-    writeCsv(path.resolve(out), ['StoreCode', 'ItemCode', 'OrderedNotShipped', 'ShippedNotReceived', 'InTransitQty', 'ReceivedInRPNotSAP'], rows);
+    writeCsv(path.resolve(out), ['StoreCode', 'ItemCode', ...(args.includes('--onhand') ? ['OnHand'] : []), 'OrderedNotShipped',
+      'ShippedNotReceived', 'InTransitQty', ...(args.includes('--onhand') ? ['OnHandPlusInTransit'] : []), 'ReceivedInRPNotSAP'], rows);
     console.log(`Wrote ${path.resolve(out)}`);
   }
 
@@ -271,7 +396,7 @@ async function cli() {
   }
 }
 
-module.exports = { getInTransit };
+module.exports = { getInTransit, getOnHand, fillGrid };
 
 if (require.main === module) {
   cli()

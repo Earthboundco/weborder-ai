@@ -824,3 +824,7 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
   deliveries. RP vs SAP on-hand showed 3 of them (462 273283, 544 272509, 544 273128) were received in
   Retail Pro but never posted in SAP -> added rule 4 to `in-transit-from-sap.js` (not counted;
   chain 93,649 -> 90,410). The other 3 (334 x2, 467) aren't received anywhere; open question to Wesley.
+- Wesley: use `in-transit-from-sap.js` for ALL on-hand + in-transit projects/questions from now on.
+  Added on-hand (`--onhand`, `getOnHand`: stores INVN_SBS_QTY_V, 470 OITW, HDQ on-hand - committed)
+  and `--fill-grid` (the Complete_the_qtys grids); verified the grid fill reproduces the 11/28 file
+  cell for cell (117,450 / 117,450).

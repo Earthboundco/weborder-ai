@@ -65,11 +65,14 @@ readable with our login. Fast (~6s for a full grouped scan).
   if it has received in RP.
 - Not wired into the pipeline - `InTransitQty` still comes from the manual file (see
   `open-questions.md`).
-- **`scripts/in-transit-from-sap.js` is THE source for any in-transit question** (Wesley,
-  2026-11-28 - not only the weborder). CLI lookup (`--item`, `--store`, `--detail` lists the sales
-  orders / deliveries behind each number; no file unless `--out`) and a module
-  (`getInTransit({ items, stores, replenishmentItems, detail })`) for other scripts. Read-only.
-  Its rules: (1) ordered, not
+- **`scripts/in-transit-from-sap.js` is THE source for every on-hand + in-transit (and
+  in-transit) project, question or inquiry** (Wesley, 2026-11-28 - not only the weborder). CLI
+  lookup (`--item`, `--store`, `--onhand` adds on-hand and on-hand + in-transit, `--detail` lists the
+  sales orders / deliveries behind each number; no file unless `--out`), `--fill-grid <xlsx>` for
+  store x item grids (new dated copy in Desktop\Claude files), and a module (`getInTransit`,
+  `getOnHand`, `fillGrid`) for other scripts. Read-only. On-hand: stores = `INVN_SBS_QTY_V`,
+  470 = `OITW` '470', HDQ = `OITW` OnHand - IsCommited (committed stock is already in-transit
+  "ordered, not shipped" at the stores). Its in-transit rules: (1) ordered, not
   shipped = open qty on open lines of open, non-cancelled HDQ store sales orders (customer
   `C00` + store code, `C00470` web orders excluded) with **no** delivery yet; plus (2) shipped, not
   received = this view's `'HDQ -> Store'` / `'In transit'` rows. Open lines left on a sales order
