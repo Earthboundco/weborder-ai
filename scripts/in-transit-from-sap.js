@@ -1,7 +1,7 @@
 // THE source for in-transit AND on-hand + in-transit per store/item - every project, question or
 // inquiry, not only the weborder (Wesley, 2026-11-28). Live from SAP (HANA) + Retail Pro on-hand.
 // On-hand sources: see getOnHand() below (stores = INVN_SBS_QTY_V, 470 = OITW, HDQ = OITW
-// on-hand - committed). In-transit rules:
+// on-hand - committed - open HDQ transfer requests). In-transit rules:
 //
 //   1. Ordered, not shipped: open qty on OPEN lines of OPEN, non-cancelled store sales orders
 //      (ORDR/RDR1, ship-from HDQ, customer C00 + store code) that have NO delivery yet. The stock
@@ -20,8 +20,13 @@
 //      (same view, Flow 'Store -> Store') counts as in-transit for the RECEIVING store until it
 //      receives it. The sending store needs nothing: its RP on-hand already dropped when it sent
 //      (checked 11/28 - RP is lower than SAP by the transfer qty on ~all open lines; SAP moves the
-//      stock only at receipt). Rule 4 applies to transfers too. Transfers FROM HDQ or 470 are not
-//      counted (SAP posts those differently) - a warning shows if any are open.
+//      stock only at receipt). Rule 4 applies to transfers too.
+//   6. HDQ -> 470 (and any HDQ -> store) transfers (Wesley, 2026-11-28): an open transfer request
+//      from HDQ counts as in-transit for the receiving store (TransferNotReceived). SAP keeps the
+//      stock in HDQ, NOT committed, until one inventory transfer moves it HDQ -> 470 in a single
+//      posting (1-4 days later, no ITR stage) - so getOnHand() takes open HDQ transfer-request qty
+//      off HDQ on-hand, like committed sales-order stock. Transfers FROM 470 are not counted
+//      (not defined yet) - a warning shows if any are open.
 //
 // Not counted: 470 Ecommerce customer
 // orders (C00470 - web orders shipped from warehouse 470, not stock going to a store).
@@ -103,10 +108,9 @@ async function getInTransit({ items = [], stores = [], replenishmentItems = fals
       AND r."WhsCode" = 'HDQ' AND o."CardCode" <> 'C00470'
       AND NOT EXISTS (SELECT 1 FROM EARTHBOUND.DLN1 d WHERE d."BaseType" = 17 AND d."BaseEntry" = o."DocEntry")
       ${soItem} ${soStore}`;
-  // DC deliveries, plus store->store transfers (rule 5) unless turned off. Transfers FROM HDQ or 470
-  // are left out (SAP posts those differently - see the warning below).
+  // DC deliveries, plus transfers (rules 5 and 6) unless turned off. Transfers FROM 470 are left out.
   const flowCond = storeTransfers
-    ? `("Flow" = 'HDQ -> Store' OR ("Flow" = 'Store -> Store' AND "From" NOT IN ('HDQ', '470')))`
+    ? `("Flow" = 'HDQ -> Store' OR ("Flow" = 'Store -> Store' AND "From" <> '470'))`
     : `"Flow" = 'HDQ -> Store'`;
   const shWhere = `
     FROM REPORTUSER."SAP_XFER_BOTH_CHANNELS"
@@ -128,7 +132,7 @@ async function getInTransit({ items = [], stores = [], replenishmentItems = fals
   if (storeTransfers) {
     const odd = await hanaQuery(`SELECT "From" AS "F", COUNT(*) AS "N", SUM("Qty Shipped" - "Qty Received") AS "Q"
         FROM REPORTUSER."SAP_XFER_BOTH_CHANNELS" WHERE "Flow" = 'Store -> Store' AND "Status" = 'In transit'
-        AND "From" IN ('HDQ', '470') ${shItem} ${shStore} GROUP BY "From"`);
+        AND "From" = '470' ${shItem} ${shStore} GROUP BY "From"`);
     for (const o of odd) warnings.push(`${Math.round(Number(o.Q))} units on open transfers from ${o.F} are NOT counted as in-transit (rule not set for ${o.F} yet)`);
   }
 
@@ -245,8 +249,8 @@ async function getInTransit({ items = [], stores = [], replenishmentItems = fals
 // On-hand per store/item, same sources as every on-hand + in-transit answer (Wesley, 2026-11-28):
 //   stores  -> EBT.dbo.INVN_SBS_QTY_V (Retail Pro), summed per store/item, rounded
 //   470     -> HANA OITW warehouse '470' (470's real stock isn't in INVN_SBS_QTY_V)
-//   HDQ     -> OITW 'HDQ' OnHand - IsCommited (committed stock is already counted as
-//              in-transit "ordered, not shipped" at the stores - full on-hand would double it)
+//   HDQ     -> OITW 'HDQ' OnHand - IsCommited - open HDQ transfer-request qty (both are already
+//              counted as in-transit at the receiving stores - full on-hand would double them)
 // Negative values are kept as they are. Returns Map "store|item" -> qty (only nonzero entries).
 async function getOnHand({ items = [], stores = [] } = {}) {
   items = cleanCodes(items, 'item');
@@ -273,6 +277,15 @@ async function getOnHand({ items = [], stores = [] } = {}) {
         .forEach(r => {
           const q = Math.round(r.W === 'HDQ' ? Number(r.OH) - Number(r.C) : Number(r.OH));
           if (q) oh.set(`${r.W}|${r.I}`, q);
+        });
+    }
+    if (want('HDQ')) {
+      (await hanaQuery(`SELECT "Item" AS "I", SUM("Qty Shipped" - "Qty Received") AS "Q" FROM REPORTUSER."SAP_XFER_BOTH_CHANNELS"
+          WHERE "Flow" = 'Store -> Store' AND "From" = 'HDQ' AND "Status" = 'In transit' ${ch ? `AND "Item" IN (${list(ch)})` : ''}
+          GROUP BY "Item"`))
+        .forEach(r => {
+          const k = `HDQ|${String(r.I).trim()}`, q = (oh.get(k) || 0) - Math.round(Number(r.Q));
+          if (q) oh.set(k, q); else oh.delete(k);
         });
     }
   }
@@ -345,7 +358,7 @@ async function cli() {
     const r = await fillGrid(path.resolve(grid), val('--out') ? path.resolve(val('--out')) : null);
     console.log(`Filled ${r.items} items x ${r.columns} columns with on-hand + in-transit -> ${r.outFile}`);
     console.log(`  Stores: on-hand ${r.onHand} + ordered, not shipped ${r.ordered} + shipped, not received ${r.shipped} + store transfers ${r.transfers} = ${r.storeTotal}`);
-    if (r.hasHDQ) console.log(`  HDQ (on-hand - committed): ${r.hdq}`);
+    if (r.hasHDQ) console.log(`  HDQ (on-hand - committed - open HDQ transfers): ${r.hdq}`);
     if (r.inTransitNotInGrid) console.log(`  In-transit to stores not in the grid (left out): ${r.inTransitNotInGrid}`);
     if (r.negatives.length) console.log(`  ${r.negatives.length} negative cells (kept): ${r.negatives.slice(0, 30).join(', ')}${r.negatives.length > 30 ? ' ...' : ''}`);
     for (const w of r.warnings) console.warn('WARNING: ' + w);
@@ -365,7 +378,7 @@ async function cli() {
     for (const [k, q] of oh) {
       if (!byKey.has(k)) {
         const [StoreCode, ItemCode] = k.split('|');
-        const r = { StoreCode, ItemCode, OrderedNotShipped: 0, ShippedNotReceived: 0, ReceivedInRPNotSAP: 0, InTransitQty: 0 };
+        const r = { StoreCode, ItemCode, OrderedNotShipped: 0, ShippedNotReceived: 0, TransferNotReceived: 0, ReceivedInRPNotSAP: 0, InTransitQty: 0 };
         byKey.set(k, r); rows.push(r);
       }
     }
@@ -375,7 +388,7 @@ async function cli() {
 
   const sum = k => rows.reduce((a, r) => a + (r[k] || 0), 0);
   console.log(`${args.includes('--onhand') ? 'On-hand + in-transit' : 'In-transit'} from SAP as of ${new Date().toLocaleString()}`);
-  if (args.includes('--onhand')) console.log(`  On-hand:               ${sum('OnHand')}${storeArg.includes('HDQ') || !storeArg.length ? ' (HDQ = on-hand - committed)' : ''}`);
+  if (args.includes('--onhand')) console.log(`  On-hand:               ${sum('OnHand')}${storeArg.includes('HDQ') || !storeArg.length ? ' (HDQ = on-hand - committed - open HDQ transfers)' : ''}`);
   console.log(`  Ordered, not shipped:  ${sum('OrderedNotShipped')}`);
   console.log(`  Shipped, not received: ${sum('ShippedNotReceived')}`);
   console.log(`  Store transfers, not received: ${sum('TransferNotReceived')}`);

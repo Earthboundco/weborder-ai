@@ -832,3 +832,6 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
   for the receiving store (`TransferNotReceived`); the sender's RP on-hand already drops at send
   (verified on all 53 open transfers). +4,471 units; HDQ->470 / from-470 transfers left out with a
   warning. `--no-store-transfers` to turn off.
+- Added rule 6 (Wesley): open HDQ -> 470 (any HDQ -> store) transfer requests count as in-transit
+  for the receiving store, and come off HDQ on-hand (SAP doesn't commit them; one inventory transfer
+  later moves HDQ -> 470 directly). None open on 11/28; checked the filter on past request 8688.

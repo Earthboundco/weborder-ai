@@ -100,10 +100,20 @@ readable with our login. Fast (~6s for a full grouped scan).
   sending store: a transfer is an OWTQ created from the sender's RP slip (`"RP Slip / Remarks"`),
   the sender's RP on-hand drops at once (checked 11/28 on all 53 open transfers: RP - SAP = -qty on
   ~all lines), and SAP moves no stock until the receiver receives. Rule 4 also applies (receiver
-  received in RP, not in SAP -> not counted). The same Flow also carries **HDQ -> 470** Ecommerce
-  transfers; those (and any from 470) are left out with a warning - not yet defined. 11/28: +4,471
-  units (53 transfers), chain in-transit 90,410 -> 94,881. `--no-store-transfers` turns it off
-  (use it with `--compare` - the manual file never had transfers).
+  received in RP, not in SAP -> not counted). 11/28: +4,471 units (53 transfers), chain in-transit
+  90,410 -> 94,881. `--no-store-transfers` turns rules 5 and 6 off (use it with `--compare` - the
+  manual file never had transfers).
+- **Rule 6 - HDQ -> 470 (and any HDQ -> store) transfers (added 2026-11-28, Wesley):** same Flow
+  `'Store -> Store'`, `"From" = 'HDQ'`. An open request counts as in-transit for the receiving store.
+  SAP posts these differently from store transfers: the OWTQ request leaves the stock in HDQ and
+  does **not** commit it (HDQ `IsCommited` 10,116 = open HDQ sales-order qty 10,113), then one
+  inventory transfer moves it HDQ -> 470 in a single posting, usually 1-4 days later (e.g. request
+  8644 11/16 -> transfer 45565 11/17, 72 x 98113 out of HDQ and into 470 the same day). So
+  `getOnHand()` takes open HDQ transfer-request qty off HDQ on-hand (HDQ = OnHand - IsCommited -
+  open HDQ requests), else it would be counted twice. 470 on-hand (OITW) rises at the transfer, so
+  in-transit ends exactly then. None open on 11/28 (2026 history: 108 requests to 470, ~2.8 days
+  open on average; one 6/8 batch to 13 stores closed with nothing received). Transfers FROM 470 are
+  still left out with a warning.
 - **When is a delivery "received"?** In SAP, when the `ITR` -> store inventory transfer (OWTR,
   TransType 67) posts - the view's `"Inventory Transfer #"` / `"Received Date"`. That transfer is
   created from the store's Retail Pro (Prism) receiving, in the ~9pm batch, so SAP has only the
