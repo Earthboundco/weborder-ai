@@ -797,3 +797,14 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
 - Wesley no longer uses the `<date>-CL_OnOrder_and_Rcvd.xlsx` workbooks, so `scripts/OnOrder and Rcvd/fill-onorder-rcvd.js`
   (the only code that filled them) was removed. The landed cost estimate rule it used lives on in Open-to-buy
   `refresh-pos.js` / `business-rules.md`. The workbooks in Desktop\Claude files\Sunny IBM email were left in place.
+
+## 2026-11-28 - SAP in-transit source found
+
+- Wesley gave a known-correct data point (item 98113, store 390: in-transit 24, on-hand 0) and asked
+  for a source that shows it. On-hand 0: `INVN_SBS_QTY_V` and `OITW`. In-transit 24: HANA
+  `REPORTUSER."SAP_XFER_BOTH_CHANNELS"` (delivery 274681, status 'In transit').
+- Validated chain-wide against the 11/21 `Stores_Qtys_and_MinMax.xlsx`: DC->store rows unreceived at
+  the start of 11/21 reproduce all 21,334 manual in-transit rows (21,319 exact qty). All differences
+  are stores 428/472, whose 11/21 receipts posted to SAP in the 9pm batch. Details in
+  `data-sources.md`; whether to replace the manual in-transit is open in `open-questions.md`.
+  Pipeline unchanged.

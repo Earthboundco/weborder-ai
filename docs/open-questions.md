@@ -69,6 +69,12 @@ Things we don't have answers for yet. Don't guess at these - ask Netto/Wesley.
   access to a real SAP ASN-backed table later - swap the manual input for that once it exists.
   **This question is now fully closed** (format/cadence sub-question resolved - cadence is
   weekly, same as `ItemReplenishment`).
+  **SAP candidate found 2026-11-28:** HANA `REPORTUSER."SAP_XFER_BOTH_CHANNELS"` (Flow
+  `'HDQ -> Store'`, `"Status" = 'In transit'`) reproduces the manual in-transit - see
+  `data-sources.md` ("In-transit candidate"). **Open for Wesley:** switch `InTransitQty` from the
+  manual file to this view? Known gap: store receipts reach SAP in an evening batch (~9pm), so a
+  store that received in Retail Pro earlier that day still shows in transit in SAP (11/21: stores
+  428/472, 326 combos, +1,911 units).
 - ~~On-hand source confirmation~~ **RESOLVED 2026-09-03**, **format delivered and built
   2026-09-05** by Wesley: `EBT.dbo.INV_SBS_QTY_V_EXT.QTY` is **not workable right now** (also
   observed to return volatile/negative values live between two queries minutes apart during

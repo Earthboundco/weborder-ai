@@ -39,6 +39,33 @@ read it before using any of these (not duplicated here). Main objects: `EBT.dbo.
 `OINM` (inventory ledger, history from 2022-02-10), `ORDR`/`RDR1`/`ODLN`/`DLN1` (sales orders and
 deliveries). HANA mixed-case column names must be double-quoted exactly (`"OnHand"`, `"WhsCode"`).
 
+### In-transit candidate: `REPORTUSER."SAP_XFER_BOTH_CHANNELS"` (found 2026-11-28)
+
+One row per shipment line: DC->store deliveries (`"Flow" = 'HDQ -> Store'`, shipment doc = SAP
+delivery) and store->store transfer requests (`'Store -> Store'`). Columns include `"From"`,
+`"To"` (business Store Code), `"Shipment Doc #"`, `"Shipment Date"`, `"GR #"` (goods receipt into
+the `ITR` warehouse), `"Inventory Transfer #"` (ITR -> store), `"Received Date"`, `"Item"`,
+`"Qty Shipped"`, `"Qty Received"`, `"Difference"`, `"Status"` (`'In transit'`, `'Received OK'`,
+`'Received short'`, `'Received over'`, ...). History from 2026-02. The view definition isn't
+readable with our login. Fast (~6s for a full grouped scan).
+
+- **Spot check (Wesley, 11/28):** item 98113 / store 390 - in-transit 24 = delivery 274681
+  (11/27, wave WO-11/22 D), GR 103739 into `ITR`, no transfer to the store yet. On-hand 0 matches
+  `INVN_SBS_QTY_V` and `OITW`.
+- **Chain-wide check vs the 11/21 manual file** (`Stores_Qtys_and_MinMax.xlsx`, saved 11/21
+  4:32pm, 21,334 nonzero in-transit rows / 107,132 units): summing `"Qty Shipped"` over
+  `'HDQ -> Store'` rows shipped on/before 11/21 and not received before 11/21 found **all 21,334
+  manual rows, 21,319 with the exact qty**. Store->store transfers are **not** part of Wesley's
+  in-transit (adding them made the match worse).
+- **Every difference (311 extra combos + 15 qty diffs, +1,911 units) is stores 428 and 472**,
+  shipped 11/13 and 11/17, received 11/21. SAP posts store receipts in one evening batch (11/21:
+  every ITR -> store transfer was created 9:00-9:05pm, after the export), so `"Received Date"` is
+  the SAP posting date. 428/472 had evidently already received in Retail Pro that day; the other
+  stores hadn't. A live pull therefore counts a store as in transit until the evening batch even
+  if it has received in RP.
+- Not wired into the pipeline - `InTransitQty` still comes from the manual file (see
+  `open-questions.md`).
+
 ## Objects we own, in `EBTAI`
 
 All DDL lives in `sql/`, applied in numeric order via `node scripts/run-sql.js sql/00X_*.sql`.
