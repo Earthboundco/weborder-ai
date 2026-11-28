@@ -75,6 +75,9 @@ Things we don't have answers for yet. Don't guess at these - ask Netto/Wesley.
   file for now**; the view stays a documented, validated alternative. Known gap: store receipts reach SAP in an evening batch (~9pm), so a
   store that received in Retail Pro earlier that day still shows in transit in SAP (11/21: stores
   428/472, 326 combos, +1,911 units).
+  **For Netto (2026-11-28):** `EBT.dbo.PRISM_ASN_STATUS` (Prism ASN/voucher status keyed by SAP
+  GR #, with receive timestamps) stopped updating 2026-09-15 - can its feed be restored, or is
+  there a live Prism voucher source? That would close the same-day receipt gap.
 - ~~On-hand source confirmation~~ **RESOLVED 2026-09-03**, **format delivered and built
   2026-09-05** by Wesley: `EBT.dbo.INV_SBS_QTY_V_EXT.QTY` is **not workable right now** (also
   observed to return volatile/negative values live between two queries minutes apart during

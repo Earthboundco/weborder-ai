@@ -76,6 +76,15 @@ readable with our login. Fast (~6s for a full grouped scan).
   limits to `ItemReplenishment`; `--compare` diffs against `StoreItemInventory` (use it the same
   Friday the manual file is built - a week apart, nearly everything differs). 11/28 run: 9,377 +
   84,272 = 93,649 units, 21,863 rows, 129 stores.
+- **When is a delivery "received"?** In SAP, when the `ITR` -> store inventory transfer (OWTR,
+  TransType 67) posts - the view's `"Inventory Transfer #"` / `"Received Date"`. That transfer is
+  created from the store's Retail Pro (Prism) receiving, in the ~9pm batch, so SAP has only the
+  date, not the store's actual receiving time. The Prism-side record (ASN -> voucher, with a real
+  timestamp) exists in `EBT.dbo.PRISM_ASN_STATUS` (`TRACKING_NO` = `'GR:<SAP goods receipt #>'`,
+  `VOU_CLASS` `'ASN'` = not yet received / `'Former'` = received into a voucher, `CREATED_DATETIME`)
+  but that table **stopped updating 2026-09-15** (1,007 rows, 3/17-9/15). `New_vouchers` is dead
+  (last row 2007); `VOUCHER_CHECK` is empty. A live feed of `PRISM_ASN_STATUS` would remove the
+  same-day lag - question for Netto in `open-questions.md`.
 
 ## Objects we own, in `EBTAI`
 

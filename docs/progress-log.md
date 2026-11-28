@@ -813,3 +813,6 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
   count their open qty; deliveries count until received, whatever the order's status; leftover
   open lines after a delivery don't count). Read-only CSV output with an optional compare against
   the manual file; pipeline still uses the manual file. See `data-sources.md`.
+- Store receipt timing traced: SAP's receipt is the ITR -> store transfer (evening batch, date
+  only). The Prism-side ASN/voucher status table `PRISM_ASN_STATUS` links by SAP GR # but stopped
+  updating 9/15 - asked Netto (open-questions.md) whether it can be restored.
