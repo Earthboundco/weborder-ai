@@ -94,6 +94,16 @@ readable with our login. Fast (~6s for a full grouped scan).
   Opposite case, **not** handled: 334 272635 (11/16), 334 273332 and 467 273316 (11/20) are not
   received in RP *or* SAP after 8-12 days (RP = SAP on-hand), still counted; Wesley's file
   excluded them - asked where his in-transit came from.
+- **Rule 5 - store->store transfers (added 2026-11-28, Wesley):** every open transfer request in
+  this view with `"Flow" = 'Store -> Store'` and `"Status" = 'In transit'` counts as in-transit for
+  the **receiving** store (`TransferNotReceived`) until it receives it. Nothing is done for the
+  sending store: a transfer is an OWTQ created from the sender's RP slip (`"RP Slip / Remarks"`),
+  the sender's RP on-hand drops at once (checked 11/28 on all 53 open transfers: RP - SAP = -qty on
+  ~all lines), and SAP moves no stock until the receiver receives. Rule 4 also applies (receiver
+  received in RP, not in SAP -> not counted). The same Flow also carries **HDQ -> 470** Ecommerce
+  transfers; those (and any from 470) are left out with a warning - not yet defined. 11/28: +4,471
+  units (53 transfers), chain in-transit 90,410 -> 94,881. `--no-store-transfers` turns it off
+  (use it with `--compare` - the manual file never had transfers).
 - **When is a delivery "received"?** In SAP, when the `ITR` -> store inventory transfer (OWTR,
   TransType 67) posts - the view's `"Inventory Transfer #"` / `"Received Date"`. That transfer is
   created from the store's Retail Pro (Prism) receiving, in the ~9pm batch, so SAP has only the

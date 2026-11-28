@@ -828,3 +828,7 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
   Added on-hand (`--onhand`, `getOnHand`: stores INVN_SBS_QTY_V, 470 OITW, HDQ on-hand - committed)
   and `--fill-grid` (the Complete_the_qtys grids); verified the grid fill reproduces the 11/28 file
   cell for cell (117,450 / 117,450).
+- Added rule 5 to `in-transit-from-sap.js` (Wesley): open store->store transfers count as in-transit
+  for the receiving store (`TransferNotReceived`); the sender's RP on-hand already drops at send
+  (verified on all 53 open transfers). +4,471 units; HDQ->470 / from-470 transfers left out with a
+  warning. `--no-store-transfers` to turn off.

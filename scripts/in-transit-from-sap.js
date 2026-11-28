@@ -16,8 +16,14 @@
 //      is NOT counted (it's already in RP on-hand). Detected per delivery: RP on-hand - SAP
 //      on-hand = the line's in-transit qty on >= 80% of its lines. Reported as ReceivedInRPNotSAP
 //      and in a warning. This also covers same-day RP receipts waiting for the evening batch.
+//   5. Store->store transfers (Wesley, 2026-11-28): every open transfer request still 'In transit'
+//      (same view, Flow 'Store -> Store') counts as in-transit for the RECEIVING store until it
+//      receives it. The sending store needs nothing: its RP on-hand already dropped when it sent
+//      (checked 11/28 - RP is lower than SAP by the transfer qty on ~all open lines; SAP moves the
+//      stock only at receipt). Rule 4 applies to transfers too. Transfers FROM HDQ or 470 are not
+//      counted (SAP posts those differently) - a warning shows if any are open.
 //
-// Not counted: store->store transfers (not part of the manual in-transit), 470 Ecommerce customer
+// Not counted: 470 Ecommerce customer
 // orders (C00470 - web orders shipped from warehouse 470, not stock going to a store).
 // Caveat: store receipts post to SAP in an evening batch (~9pm, date only), so a store that
 // received in Retail Pro earlier today still shows the delivery as in transit.
@@ -38,6 +44,8 @@
 //                          Desktop\Claude files\<MM-DD-YY>-<name>.xlsx
 //   --replenishment-items  only items in EBTAI.ItemReplenishment
 //   --no-rp-check          skip the Retail Pro vs SAP received check (rule 4)
+//   --no-store-transfers   leave store->store transfers out (rule 5) - e.g. to compare with the
+//                          manual Stores_Qtys_and_MinMax file, which never had them
 //   --detail               also list the SAP documents behind each number (sales orders /
 //                          deliveries, dates)
 //   --out file.csv         save the store/item rows (no file is written without it)
@@ -47,7 +55,7 @@
 // Module:
 //   const { getInTransit } = require('./scripts/in-transit-from-sap');
 //   const { rows, docs } = await getInTransit({ items: ['98113'], stores: ['390'], detail: true });
-//   rows: { StoreCode, ItemCode, OrderedNotShipped, ShippedNotReceived, InTransitQty, ReceivedInRPNotSAP }
+//   rows: { StoreCode, ItemCode, OrderedNotShipped, ShippedNotReceived, TransferNotReceived, InTransitQty, ReceivedInRPNotSAP }
 //   docs (detail only): { Type, StoreCode, ItemCode, DocNum, DocDate, DueOrGR, Qty }
 //   const oh = await getOnHand({ items, stores });   // Map "store|item" -> on-hand
 //   const res = await fillGrid('in.xlsx', 'out.xlsx'); // totals, negatives, warnings
@@ -69,7 +77,7 @@ function cleanCodes(vals, what) {
   return out;
 }
 
-async function getInTransit({ items = [], stores = [], replenishmentItems = false, detail = false, rpCheck = true } = {}) {
+async function getInTransit({ items = [], stores = [], replenishmentItems = false, detail = false, rpCheck = true, storeTransfers = true } = {}) {
   items = cleanCodes(items, 'item');
   stores = cleanCodes(stores, 'store');
   const pool = await getPool();
@@ -95,19 +103,34 @@ async function getInTransit({ items = [], stores = [], replenishmentItems = fals
       AND r."WhsCode" = 'HDQ' AND o."CardCode" <> 'C00470'
       AND NOT EXISTS (SELECT 1 FROM EARTHBOUND.DLN1 d WHERE d."BaseType" = 17 AND d."BaseEntry" = o."DocEntry")
       ${soItem} ${soStore}`;
+  // DC deliveries, plus store->store transfers (rule 5) unless turned off. Transfers FROM HDQ or 470
+  // are left out (SAP posts those differently - see the warning below).
+  const flowCond = storeTransfers
+    ? `("Flow" = 'HDQ -> Store' OR ("Flow" = 'Store -> Store' AND "From" NOT IN ('HDQ', '470')))`
+    : `"Flow" = 'HDQ -> Store'`;
   const shWhere = `
     FROM REPORTUSER."SAP_XFER_BOTH_CHANNELS"
-    WHERE "Flow" = 'HDQ -> Store' AND "Status" = 'In transit' ${shItem} ${shStore}`;
+    WHERE ${flowCond} AND "Status" = 'In transit' ${shItem} ${shStore}`;
 
   // HANA upper-cases unquoted aliases, so aliases are quoted.
-  const shLineSql = where => `SELECT "To" AS "StoreCode", "Item" AS "ItemCode", "Shipment Doc #" AS "DocNum",
-      "Shipment Date" AS "DocDate", "GR #" AS "GR", SUM("Qty Shipped" - "Qty Received") AS "Qty" ${where}
-    GROUP BY "To", "Item", "Shipment Doc #", "Shipment Date", "GR #"`;
+  const shLineSql = where => `SELECT "Flow" AS "Flow", "From" AS "FromStore", "To" AS "StoreCode", "Item" AS "ItemCode",
+      "Shipment Doc #" AS "DocNum", "Shipment Date" AS "DocDate", "GR #" AS "GR", SUM("Qty Shipped" - "Qty Received") AS "Qty" ${where}
+    GROUP BY "Flow", "From", "To", "Item", "Shipment Doc #", "Shipment Date", "GR #"`;
+  // Delivery numbers and transfer-request numbers are separate series - key documents by both.
+  const isXfer = l => l.Flow === 'Store -> Store';
+  const docKey = l => `${isXfer(l) ? 'T' : 'D'}${l.DocNum}`;
   const [ordered, shipLines] = await Promise.all([
     hanaQuery(`SELECT o."CardCode" AS "CardCode", r."ItemCode" AS "ItemCode", SUM(r."OpenQty") AS "Qty" ${soWhere}
                GROUP BY o."CardCode", r."ItemCode"`),
     hanaQuery(shLineSql(shWhere)),
   ]);
+  const warnings = [];
+  if (storeTransfers) {
+    const odd = await hanaQuery(`SELECT "From" AS "F", COUNT(*) AS "N", SUM("Qty Shipped" - "Qty Received") AS "Q"
+        FROM REPORTUSER."SAP_XFER_BOTH_CHANNELS" WHERE "Flow" = 'Store -> Store' AND "Status" = 'In transit'
+        AND "From" IN ('HDQ', '470') ${shItem} ${shStore} GROUP BY "From"`);
+    for (const o of odd) warnings.push(`${Math.round(Number(o.Q))} units on open transfers from ${o.F} are NOT counted as in-transit (rule not set for ${o.F} yet)`);
+  }
 
   // Received in Retail Pro, never posted in SAP (Wesley, 2026-11-28): SAP keeps such a delivery
   // 'In transit' forever, while the store already has the goods in RP on-hand - counting it would
@@ -115,14 +138,13 @@ async function getInTransit({ items = [], stores = [], replenishmentItems = fals
   // (INVN_SBS_QTY_V) - SAP on-hand (OITW) equals the line's in-transit qty on >= 80% of lines,
   // the delivery is treated as received and not counted. Found 11/28: 462 273283, 544 272509,
   // 544 273128 at 99-100%; every other in-transit delivery was at <= 16%.
-  const warnings = [];
-  const rpReceived = new Map(); // DocNum -> { lines, matched }
+  const rpReceived = new Map(); // docKey -> { lines, matched }
   if (rpCheck && shipLines.length) {
     // Every in-transit line for the stores involved (all their deliveries, not only the filtered
     // ones), so an item on several deliveries is judged on its full in-transit picture.
     const ckStores = [...new Set(shipLines.map(l => String(l.StoreCode).trim()))];
     const all = await hanaQuery(shLineSql(`FROM REPORTUSER."SAP_XFER_BOTH_CHANNELS"
-        WHERE "Flow" = 'HDQ -> Store' AND "Status" = 'In transit' AND "To" IN (${list(ckStores)})`));
+        WHERE ${flowCond} AND "Status" = 'In transit' AND "To" IN (${list(ckStores)})`));
     const ckItems = [...new Set(all.map(l => String(l.ItemCode).trim()))];
     const rp = new Map(), sap = new Map();
     for (let i = 0; i < ckItems.length; i += 1500) {
@@ -158,24 +180,25 @@ async function getInTransit({ items = [], stores = [], replenishmentItems = fals
     const per = new Map();
     for (const l of all) {
       const q = Math.round(Number(l.Qty));
-      const p = per.get(String(l.DocNum)) || { lines: 0, matched: 0, store: String(l.StoreCode).trim(), date: day(l.DocDate), units: 0 };
+      const p = per.get(docKey(l)) || { lines: 0, matched: 0, store: String(l.StoreCode).trim(), date: day(l.DocDate), units: 0,
+        what: isXfer(l) ? `transfer ${l.DocNum} from ${String(l.FromStore).trim()}` : `delivery ${l.DocNum}` };
       p.lines++; p.units += q;
       if (q > 0 && matchedLines.has(l)) p.matched++;
-      per.set(String(l.DocNum), p);
+      per.set(docKey(l), p);
     }
-    const asked = new Set(shipLines.map(l => String(l.DocNum)));
+    const asked = new Set(shipLines.map(docKey));
     for (const [dn, p] of per) if (asked.has(dn) && p.matched / p.lines >= 0.8) rpReceived.set(dn, p);
     if (rpReceived.size) warnings.push('Not counted - received in Retail Pro but never posted in SAP: ' +
-      [...rpReceived].map(([dn, p]) => `${p.store} delivery ${dn} (${p.date}, ${p.units} units, ${p.matched}/${p.lines} lines)`).join('; '));
+      [...rpReceived].map(([, p]) => `${p.store} ${p.what} (${p.date}, ${p.units} units, ${p.matched}/${p.lines} lines)`).join('; '));
   }
   const shipped = [];
   const rpExcluded = [];
-  for (const l of shipLines) (rpReceived.has(String(l.DocNum)) ? rpExcluded : shipped).push(l);
+  for (const l of shipLines) (rpReceived.has(docKey(l)) ? rpExcluded : shipped).push(l);
 
   const map = new Map();
   const get = (s, i) => {
     const k = `${s}|${i}`;
-    if (!map.has(k)) map.set(k, { StoreCode: s, ItemCode: i, OrderedNotShipped: 0, ShippedNotReceived: 0, ReceivedInRPNotSAP: 0 });
+    if (!map.has(k)) map.set(k, { StoreCode: s, ItemCode: i, OrderedNotShipped: 0, ShippedNotReceived: 0, TransferNotReceived: 0, ReceivedInRPNotSAP: 0 });
     return map.get(k);
   };
   const toStore = cc => { const m = /^C00(\d{3})$/.exec(String(cc).trim()); return m && storeDir.has(m[1]) ? m[1] : null; };
@@ -189,14 +212,14 @@ async function getInTransit({ items = [], stores = [], replenishmentItems = fals
   for (const r of shipped) {
     const s = String(r.StoreCode).trim();
     if (!storeDir.has(s)) unknownStores.add(s);
-    get(s, String(r.ItemCode).trim()).ShippedNotReceived += Math.round(Number(r.Qty));
+    get(s, String(r.ItemCode).trim())[isXfer(r) ? 'TransferNotReceived' : 'ShippedNotReceived'] += Math.round(Number(r.Qty));
   }
   for (const r of rpExcluded) get(String(r.StoreCode).trim(), String(r.ItemCode).trim()).ReceivedInRPNotSAP += Math.round(Number(r.Qty));
   if (unknownCustomers.size) warnings.push(`Skipped open orders for customers not mapped to a store: ${[...unknownCustomers].join(', ')}`);
   if (unknownStores.size) warnings.push(`Deliveries to codes not in Store Directory (kept): ${[...unknownStores].join(', ')}`);
 
   const rows = [...map.values()]
-    .map(r => ({ ...r, InTransitQty: r.OrderedNotShipped + r.ShippedNotReceived }))
+    .map(r => ({ ...r, InTransitQty: r.OrderedNotShipped + r.ShippedNotReceived + r.TransferNotReceived }))
     .filter(r => r.InTransitQty !== 0 || r.ReceivedInRPNotSAP !== 0)
     .sort((a, b) => a.StoreCode.localeCompare(b.StoreCode) || Number(a.ItemCode) - Number(b.ItemCode));
 
@@ -205,13 +228,13 @@ async function getInTransit({ items = [], stores = [], replenishmentItems = fals
     const soDocs = await hanaQuery(`SELECT o."CardCode" AS "CardCode", r."ItemCode" AS "ItemCode", o."DocNum" AS "DocNum",
                    o."DocDate" AS "DocDate", o."DocDueDate" AS "Due", o."Comments" AS "Wave", SUM(r."OpenQty") AS "Qty" ${soWhere}
                  GROUP BY o."CardCode", r."ItemCode", o."DocNum", o."DocDate", o."DocDueDate", o."Comments"`);
-    const shDocs = shipLines.map(r => ({ ...r, rp: rpReceived.has(String(r.DocNum)) }));
+    const shDocs = shipLines.map(r => ({ ...r, rp: rpReceived.has(docKey(r)) }));
     docs = [
       ...soDocs.filter(r => toStore(r.CardCode)).map(r => ({ Type: 'Sales order (not shipped)', StoreCode: toStore(r.CardCode),
         ItemCode: String(r.ItemCode).trim(), DocNum: r.DocNum, DocDate: day(r.DocDate), DueOrGR: `due ${day(r.Due)}${r.Wave ? ' ' + r.Wave : ''}`,
         Qty: Math.round(Number(r.Qty)) })),
-      ...shDocs.map(r => ({ Type: r.rp ? 'Delivery (received in RP, not in SAP - NOT counted)' : 'Delivery (not received)', StoreCode: String(r.StoreCode).trim(), ItemCode: String(r.ItemCode).trim(),
-        DocNum: r.DocNum, DocDate: day(r.DocDate), DueOrGR: r.GR ? `GR ${r.GR}` : '', Qty: Math.round(Number(r.Qty)) })),
+      ...shDocs.map(r => ({ Type: (isXfer(r) ? `Store transfer from ${String(r.FromStore).trim()}` : 'Delivery') + (r.rp ? ' (received in RP, not in SAP - NOT counted)' : ' (not received)'), StoreCode: String(r.StoreCode).trim(), ItemCode: String(r.ItemCode).trim(),
+        DocNum: r.DocNum, DocDate: day(r.DocDate), DueOrGR: r.GR ? `GR ${r.GR}` : (isXfer(r) ? 'transfer request' : ''), Qty: Math.round(Number(r.Qty)) })),
     ].filter(d => d.Qty !== 0)
       .sort((a, b) => a.StoreCode.localeCompare(b.StoreCode) || Number(a.ItemCode) - Number(b.ItemCode) || a.DocDate.localeCompare(b.DocDate));
   }
@@ -276,16 +299,16 @@ async function fillGrid(inFile, outFile) {
   const { rows, warnings } = await getInTransit({ items: itemCodes });
   const it = new Map(rows.map(r => [`${r.StoreCode}|${r.ItemCode}`, r]));
   const colSet = new Set(cols.map(c => c[1]));
-  const t = { onHand: 0, ordered: 0, shipped: 0, hdq: 0 };
+  const t = { onHand: 0, ordered: 0, shipped: 0, transfers: 0, hdq: 0 };
   const neg = [];
   for (const [r, item] of items) {
     for (const [c, sc] of cols) {
       const k = `${sc}|${item}`, a = oh.get(k) || 0, x = it.get(k);
-      const o = x ? x.OrderedNotShipped : 0, s = x ? x.ShippedNotReceived : 0;
-      ws.getCell(r, c).value = a + o + s;
+      const o = x ? x.OrderedNotShipped : 0, s = x ? x.ShippedNotReceived : 0, tr = x ? x.TransferNotReceived : 0;
+      ws.getCell(r, c).value = a + o + s + tr;
       if (sc === 'HDQ') { t.hdq += a; continue; }
-      t.onHand += a; t.ordered += o; t.shipped += s;
-      if (a + o + s < 0) neg.push(`${sc}/${item}=${a + o + s}`);
+      t.onHand += a; t.ordered += o; t.shipped += s; t.transfers += tr;
+      if (a + o + s + tr < 0) neg.push(`${sc}/${item}=${a + o + s + tr}`);
     }
   }
   const missed = rows.filter(r => !colSet.has(r.StoreCode));
@@ -297,7 +320,7 @@ async function fillGrid(inFile, outFile) {
   if (path.resolve(outFile).toLowerCase() === path.resolve(inFile).toLowerCase()) throw new Error('Output would overwrite the input file');
   await wb.xlsx.writeFile(outFile);
   return { outFile, items: items.length, columns: cols.length, hasHDQ: colSet.has('HDQ'), ...t,
-    storeTotal: t.onHand + t.ordered + t.shipped, negatives: neg,
+    storeTotal: t.onHand + t.ordered + t.shipped + t.transfers, negatives: neg,
     inTransitNotInGrid: missed.reduce((a, r) => a + r.InTransitQty, 0), warnings };
 }
 
@@ -321,7 +344,7 @@ async function cli() {
   if (grid) {
     const r = await fillGrid(path.resolve(grid), val('--out') ? path.resolve(val('--out')) : null);
     console.log(`Filled ${r.items} items x ${r.columns} columns with on-hand + in-transit -> ${r.outFile}`);
-    console.log(`  Stores: on-hand ${r.onHand} + ordered, not shipped ${r.ordered} + shipped, not received ${r.shipped} = ${r.storeTotal}`);
+    console.log(`  Stores: on-hand ${r.onHand} + ordered, not shipped ${r.ordered} + shipped, not received ${r.shipped} + store transfers ${r.transfers} = ${r.storeTotal}`);
     if (r.hasHDQ) console.log(`  HDQ (on-hand - committed): ${r.hdq}`);
     if (r.inTransitNotInGrid) console.log(`  In-transit to stores not in the grid (left out): ${r.inTransitNotInGrid}`);
     if (r.negatives.length) console.log(`  ${r.negatives.length} negative cells (kept): ${r.negatives.slice(0, 30).join(', ')}${r.negatives.length > 30 ? ' ...' : ''}`);
@@ -332,7 +355,7 @@ async function cli() {
   const storeArg = split(val('--store')).map(s => s.trim().toUpperCase());
   const { rows, docs, warnings } = await getInTransit({
     items: split(val('--item')), stores: storeArg.filter(s => s !== 'HDQ'),
-    replenishmentItems: args.includes('--replenishment-items'), detail: args.includes('--detail'), rpCheck: !args.includes('--no-rp-check'),
+    replenishmentItems: args.includes('--replenishment-items'), detail: args.includes('--detail'), rpCheck: !args.includes('--no-rp-check'), storeTransfers: !args.includes('--no-store-transfers'),
   });
   if (storeArg.length && storeArg.every(s => s === 'HDQ')) rows.length = 0;
 
@@ -355,6 +378,7 @@ async function cli() {
   if (args.includes('--onhand')) console.log(`  On-hand:               ${sum('OnHand')}${storeArg.includes('HDQ') || !storeArg.length ? ' (HDQ = on-hand - committed)' : ''}`);
   console.log(`  Ordered, not shipped:  ${sum('OrderedNotShipped')}`);
   console.log(`  Shipped, not received: ${sum('ShippedNotReceived')}`);
+  console.log(`  Store transfers, not received: ${sum('TransferNotReceived')}`);
   if (rows.some(r => r.ReceivedInRPNotSAP)) console.log(`  (not counted - received in RP, not in SAP: ${sum('ReceivedInRPNotSAP')})`);
   console.log(`  Total in-transit:      ${sum('InTransitQty')} units, ${rows.length} store/item rows, ${new Set(rows.map(r => r.StoreCode)).size} stores`);
   if (args.includes('--onhand')) console.log(`  On-hand + in-transit:  ${sum('OnHandPlusInTransit')}`);
@@ -369,7 +393,7 @@ async function cli() {
   const out = val('--out');
   if (out) {
     writeCsv(path.resolve(out), ['StoreCode', 'ItemCode', ...(args.includes('--onhand') ? ['OnHand'] : []), 'OrderedNotShipped',
-      'ShippedNotReceived', 'InTransitQty', ...(args.includes('--onhand') ? ['OnHandPlusInTransit'] : []), 'ReceivedInRPNotSAP'], rows);
+      'ShippedNotReceived', 'TransferNotReceived', 'InTransitQty', ...(args.includes('--onhand') ? ['OnHandPlusInTransit'] : []), 'ReceivedInRPNotSAP'], rows);
     console.log(`Wrote ${path.resolve(out)}`);
   }
 
