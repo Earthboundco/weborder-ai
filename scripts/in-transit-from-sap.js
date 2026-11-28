@@ -10,6 +10,10 @@
 //      Qty = Qty Shipped - Qty Received.
 //   3. Open lines left on a sales order that already has a delivery are NOT counted - mostly
 //      short-picks that may never ship.
+//   4. A delivery the store already received in Retail Pro, but whose SAP receipt never posted,
+//      is NOT counted (it's already in RP on-hand). Detected per delivery: RP on-hand - SAP
+//      on-hand = the line's in-transit qty on >= 80% of its lines. Reported as ReceivedInRPNotSAP
+//      and in a warning. This also covers same-day RP receipts waiting for the evening batch.
 //
 // Not counted: store->store transfers (not part of the manual in-transit), 470 Ecommerce customer
 // orders (C00470 - web orders shipped from warehouse 470, not stock going to a store).
@@ -24,6 +28,7 @@
 //        [--replenishment-items] [--detail] [--out file.csv] [--compare]
 //   --item / --store       filter (comma-separated); no filter = whole chain
 //   --replenishment-items  only items in EBTAI.ItemReplenishment
+//   --no-rp-check          skip the Retail Pro vs SAP received check (rule 4)
 //   --detail               also list the SAP documents behind each number (sales orders /
 //                          deliveries, dates)
 //   --out file.csv         save the store/item rows (no file is written without it)
@@ -33,7 +38,7 @@
 // Module:
 //   const { getInTransit } = require('./scripts/in-transit-from-sap');
 //   const { rows, docs } = await getInTransit({ items: ['98113'], stores: ['390'], detail: true });
-//   rows: { StoreCode, ItemCode, OrderedNotShipped, ShippedNotReceived, InTransitQty }
+//   rows: { StoreCode, ItemCode, OrderedNotShipped, ShippedNotReceived, InTransitQty, ReceivedInRPNotSAP }
 //   docs (detail only): { Type, StoreCode, ItemCode, DocNum, DocDate, DueOrGR, Qty }
 //   Caller closes the connections (closeHana() from hana.js).
 require('dotenv').config({ quiet: true });
@@ -53,7 +58,7 @@ function cleanCodes(vals, what) {
   return out;
 }
 
-async function getInTransit({ items = [], stores = [], replenishmentItems = false, detail = false } = {}) {
+async function getInTransit({ items = [], stores = [], replenishmentItems = false, detail = false, rpCheck = true } = {}) {
   items = cleanCodes(items, 'item');
   stores = cleanCodes(stores, 'store');
   const pool = await getPool();
@@ -84,20 +89,84 @@ async function getInTransit({ items = [], stores = [], replenishmentItems = fals
     WHERE "Flow" = 'HDQ -> Store' AND "Status" = 'In transit' ${shItem} ${shStore}`;
 
   // HANA upper-cases unquoted aliases, so aliases are quoted.
-  const [ordered, shipped] = await Promise.all([
+  const shLineSql = where => `SELECT "To" AS "StoreCode", "Item" AS "ItemCode", "Shipment Doc #" AS "DocNum",
+      "Shipment Date" AS "DocDate", "GR #" AS "GR", SUM("Qty Shipped" - "Qty Received") AS "Qty" ${where}
+    GROUP BY "To", "Item", "Shipment Doc #", "Shipment Date", "GR #"`;
+  const [ordered, shipLines] = await Promise.all([
     hanaQuery(`SELECT o."CardCode" AS "CardCode", r."ItemCode" AS "ItemCode", SUM(r."OpenQty") AS "Qty" ${soWhere}
                GROUP BY o."CardCode", r."ItemCode"`),
-    hanaQuery(`SELECT "To" AS "StoreCode", "Item" AS "ItemCode", SUM("Qty Shipped" - "Qty Received") AS "Qty" ${shWhere}
-               GROUP BY "To", "Item"`),
+    hanaQuery(shLineSql(shWhere)),
   ]);
+
+  // Received in Retail Pro, never posted in SAP (Wesley, 2026-11-28): SAP keeps such a delivery
+  // 'In transit' forever, while the store already has the goods in RP on-hand - counting it would
+  // double it. Test each delivery on ALL its lines (not only the filtered ones): if RP on-hand
+  // (INVN_SBS_QTY_V) - SAP on-hand (OITW) equals the line's in-transit qty on >= 80% of lines,
+  // the delivery is treated as received and not counted. Found 11/28: 462 273283, 544 272509,
+  // 544 273128 at 99-100%; every other in-transit delivery was at <= 16%.
+  const warnings = [];
+  const rpReceived = new Map(); // DocNum -> { lines, matched }
+  if (rpCheck && shipLines.length) {
+    // Every in-transit line for the stores involved (all their deliveries, not only the filtered
+    // ones), so an item on several deliveries is judged on its full in-transit picture.
+    const ckStores = [...new Set(shipLines.map(l => String(l.StoreCode).trim()))];
+    const all = await hanaQuery(shLineSql(`FROM REPORTUSER."SAP_XFER_BOTH_CHANNELS"
+        WHERE "Flow" = 'HDQ -> Store' AND "Status" = 'In transit' AND "To" IN (${list(ckStores)})`));
+    const ckItems = [...new Set(all.map(l => String(l.ItemCode).trim()))];
+    const rp = new Map(), sap = new Map();
+    for (let i = 0; i < ckItems.length; i += 1500) {
+      const il = list(ckItems.slice(i, i + 1500));
+      (await pool.request().query(`SELECT d.[Code #] AS sc, v.ITEM_NO AS it, SUM(v.QTY) AS q
+          FROM [EBT].[dbo].[INVN_SBS_QTY_V] v JOIN [EBT].[dbo].[Store Directory] d ON d.[ID #] = v.STORE_NO
+          WHERE v.ITEM_NO IN (${il}) AND d.[Code #] IN (${list(ckStores)}) GROUP BY d.[Code #], v.ITEM_NO`)).recordset
+        .forEach(r => rp.set(`${String(r.sc).trim()}|${String(r.it).trim()}`, Math.round(Number(r.q) || 0)));
+      (await hanaQuery(`SELECT "WhsCode" AS "S", "ItemCode" AS "I", "OnHand" AS "OH" FROM EARTHBOUND.OITW
+          WHERE "ItemCode" IN (${il}) AND "WhsCode" IN (${list(ckStores)})`))
+        .forEach(r => sap.set(`${r.S}|${r.I}`, Math.round(Number(r.OH))));
+    }
+    // A line matches when the RP - SAP gap equals the qty of some combination of that store/item's
+    // in-transit lines that includes it (the store may have received 1 of 3 deliveries, or 2 of 3).
+    const byKey = new Map();
+    for (const l of all) {
+      const k = `${String(l.StoreCode).trim()}|${String(l.ItemCode).trim()}`;
+      if (!byKey.has(k)) byKey.set(k, []);
+      byKey.get(k).push(l);
+    }
+    const matchedLines = new Set();
+    for (const [k, ls] of byKey) {
+      const gap = (rp.get(k) || 0) - (sap.get(k) || 0);
+      if (gap <= 0) continue;
+      const qs = ls.map(l => Math.round(Number(l.Qty)));
+      const n = Math.min(ls.length, 10);
+      for (let m = 1; m < (1 << n); m++) {
+        let s = 0;
+        for (let i = 0; i < n; i++) if (m >> i & 1) s += qs[i];
+        if (s === gap) for (let i = 0; i < n; i++) if (m >> i & 1) matchedLines.add(ls[i]);
+      }
+    }
+    const per = new Map();
+    for (const l of all) {
+      const q = Math.round(Number(l.Qty));
+      const p = per.get(String(l.DocNum)) || { lines: 0, matched: 0, store: String(l.StoreCode).trim(), date: day(l.DocDate), units: 0 };
+      p.lines++; p.units += q;
+      if (q > 0 && matchedLines.has(l)) p.matched++;
+      per.set(String(l.DocNum), p);
+    }
+    const asked = new Set(shipLines.map(l => String(l.DocNum)));
+    for (const [dn, p] of per) if (asked.has(dn) && p.matched / p.lines >= 0.8) rpReceived.set(dn, p);
+    if (rpReceived.size) warnings.push('Not counted - received in Retail Pro but never posted in SAP: ' +
+      [...rpReceived].map(([dn, p]) => `${p.store} delivery ${dn} (${p.date}, ${p.units} units, ${p.matched}/${p.lines} lines)`).join('; '));
+  }
+  const shipped = [];
+  const rpExcluded = [];
+  for (const l of shipLines) (rpReceived.has(String(l.DocNum)) ? rpExcluded : shipped).push(l);
 
   const map = new Map();
   const get = (s, i) => {
     const k = `${s}|${i}`;
-    if (!map.has(k)) map.set(k, { StoreCode: s, ItemCode: i, OrderedNotShipped: 0, ShippedNotReceived: 0 });
+    if (!map.has(k)) map.set(k, { StoreCode: s, ItemCode: i, OrderedNotShipped: 0, ShippedNotReceived: 0, ReceivedInRPNotSAP: 0 });
     return map.get(k);
   };
-  const warnings = [];
   const toStore = cc => { const m = /^C00(\d{3})$/.exec(String(cc).trim()); return m && storeDir.has(m[1]) ? m[1] : null; };
   const unknownCustomers = new Set();
   for (const r of ordered) {
@@ -111,29 +180,26 @@ async function getInTransit({ items = [], stores = [], replenishmentItems = fals
     if (!storeDir.has(s)) unknownStores.add(s);
     get(s, String(r.ItemCode).trim()).ShippedNotReceived += Math.round(Number(r.Qty));
   }
+  for (const r of rpExcluded) get(String(r.StoreCode).trim(), String(r.ItemCode).trim()).ReceivedInRPNotSAP += Math.round(Number(r.Qty));
   if (unknownCustomers.size) warnings.push(`Skipped open orders for customers not mapped to a store: ${[...unknownCustomers].join(', ')}`);
   if (unknownStores.size) warnings.push(`Deliveries to codes not in Store Directory (kept): ${[...unknownStores].join(', ')}`);
 
   const rows = [...map.values()]
     .map(r => ({ ...r, InTransitQty: r.OrderedNotShipped + r.ShippedNotReceived }))
-    .filter(r => r.InTransitQty !== 0)
+    .filter(r => r.InTransitQty !== 0 || r.ReceivedInRPNotSAP !== 0)
     .sort((a, b) => a.StoreCode.localeCompare(b.StoreCode) || Number(a.ItemCode) - Number(b.ItemCode));
 
   let docs;
   if (detail) {
-    const [soDocs, shDocs] = await Promise.all([
-      hanaQuery(`SELECT o."CardCode" AS "CardCode", r."ItemCode" AS "ItemCode", o."DocNum" AS "DocNum",
+    const soDocs = await hanaQuery(`SELECT o."CardCode" AS "CardCode", r."ItemCode" AS "ItemCode", o."DocNum" AS "DocNum",
                    o."DocDate" AS "DocDate", o."DocDueDate" AS "Due", o."Comments" AS "Wave", SUM(r."OpenQty") AS "Qty" ${soWhere}
-                 GROUP BY o."CardCode", r."ItemCode", o."DocNum", o."DocDate", o."DocDueDate", o."Comments"`),
-      hanaQuery(`SELECT "To" AS "StoreCode", "Item" AS "ItemCode", "Shipment Doc #" AS "DocNum", "Shipment Date" AS "DocDate",
-                   "GR #" AS "GR", SUM("Qty Shipped" - "Qty Received") AS "Qty" ${shWhere}
-                 GROUP BY "To", "Item", "Shipment Doc #", "Shipment Date", "GR #"`),
-    ]);
+                 GROUP BY o."CardCode", r."ItemCode", o."DocNum", o."DocDate", o."DocDueDate", o."Comments"`);
+    const shDocs = shipLines.map(r => ({ ...r, rp: rpReceived.has(String(r.DocNum)) }));
     docs = [
       ...soDocs.filter(r => toStore(r.CardCode)).map(r => ({ Type: 'Sales order (not shipped)', StoreCode: toStore(r.CardCode),
         ItemCode: String(r.ItemCode).trim(), DocNum: r.DocNum, DocDate: day(r.DocDate), DueOrGR: `due ${day(r.Due)}${r.Wave ? ' ' + r.Wave : ''}`,
         Qty: Math.round(Number(r.Qty)) })),
-      ...shDocs.map(r => ({ Type: 'Delivery (not received)', StoreCode: String(r.StoreCode).trim(), ItemCode: String(r.ItemCode).trim(),
+      ...shDocs.map(r => ({ Type: r.rp ? 'Delivery (received in RP, not in SAP - NOT counted)' : 'Delivery (not received)', StoreCode: String(r.StoreCode).trim(), ItemCode: String(r.ItemCode).trim(),
         DocNum: r.DocNum, DocDate: day(r.DocDate), DueOrGR: r.GR ? `GR ${r.GR}` : '', Qty: Math.round(Number(r.Qty)) })),
     ].filter(d => d.Qty !== 0)
       .sort((a, b) => a.StoreCode.localeCompare(b.StoreCode) || Number(a.ItemCode) - Number(b.ItemCode) || a.DocDate.localeCompare(b.DocDate));
@@ -159,13 +225,14 @@ async function cli() {
   const split = v => (v ? v.split(',') : []);
   const { rows, docs, warnings } = await getInTransit({
     items: split(val('--item')), stores: split(val('--store')),
-    replenishmentItems: args.includes('--replenishment-items'), detail: args.includes('--detail'),
+    replenishmentItems: args.includes('--replenishment-items'), detail: args.includes('--detail'), rpCheck: !args.includes('--no-rp-check'),
   });
 
   const sum = k => rows.reduce((a, r) => a + r[k], 0);
   console.log(`In-transit from SAP as of ${new Date().toLocaleString()}`);
   console.log(`  Ordered, not shipped:  ${sum('OrderedNotShipped')}`);
   console.log(`  Shipped, not received: ${sum('ShippedNotReceived')}`);
+  if (rows.some(r => r.ReceivedInRPNotSAP)) console.log(`  (not counted - received in RP, not in SAP: ${sum('ReceivedInRPNotSAP')})`);
   console.log(`  Total in-transit:      ${sum('InTransitQty')} units, ${rows.length} store/item rows, ${new Set(rows.map(r => r.StoreCode)).size} stores`);
   for (const w of warnings) console.warn('WARNING: ' + w);
   if (rows.length && rows.length <= 200) console.table(rows);
@@ -177,7 +244,7 @@ async function cli() {
 
   const out = val('--out');
   if (out) {
-    writeCsv(path.resolve(out), ['StoreCode', 'ItemCode', 'OrderedNotShipped', 'ShippedNotReceived', 'InTransitQty'], rows);
+    writeCsv(path.resolve(out), ['StoreCode', 'ItemCode', 'OrderedNotShipped', 'ShippedNotReceived', 'InTransitQty', 'ReceivedInRPNotSAP'], rows);
     console.log(`Wrote ${path.resolve(out)}`);
   }
 

@@ -80,6 +80,17 @@ readable with our login. Fast (~6s for a full grouped scan).
   `Desktop\Claude files\<date>-In_Transit_SAP_vs_Manual.csv` (use it the same Friday the manual
   file is built - a week apart, nearly everything differs). 11/28 run: 9,377 +
   84,272 = 93,649 units, 21,863 rows, 129 stores.
+- **Rule 4 - received in Retail Pro, never posted in SAP (added 2026-11-28):** some deliveries stay
+  `'In transit'` in SAP indefinitely although the store received them in RP (no ITR -> store
+  transfer ever posted). The script tests each in-transit delivery on all its lines: if RP on-hand
+  (`INVN_SBS_QTY_V`) - SAP on-hand (`OITW`) equals the qty of some combination of that store/item's
+  in-transit lines including this one on >= 80% of lines, the delivery is treated as received and
+  not counted (shown as `ReceivedInRPNotSAP` + a warning; `--no-rp-check` turns it off). Found via
+  Wesley's `Complete_the_qtys_Original.xlsx`: 462 273283 (11/20), 544 272509 (11/13) and 544 273128
+  (11/19) at 99-100%, every other delivery <= 16%; chain in-transit 93,649 -> 90,410 (-3,239).
+  Opposite case, **not** handled: 334 272635 (11/16), 334 273332 and 467 273316 (11/20) are not
+  received in RP *or* SAP after 8-12 days (RP = SAP on-hand), still counted; Wesley's file
+  excluded them - asked where his in-transit came from.
 - **When is a delivery "received"?** In SAP, when the `ITR` -> store inventory transfer (OWTR,
   TransType 67) posts - the view's `"Inventory Transfer #"` / `"Received Date"`. That transfer is
   created from the store's Retail Pro (Prism) receiving, in the ~9pm batch, so SAP has only the

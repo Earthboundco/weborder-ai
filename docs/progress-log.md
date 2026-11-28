@@ -819,3 +819,8 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
 - `in-transit-from-sap.js` reworked into THE in-transit source for any question (Wesley): lookup
   by `--item`/`--store`, `--detail` lists the SO / delivery documents, no CSV unless `--out`,
   `getInTransit()` exported for other scripts.
+- Compared my filled `Complete_the_qtys` grid with Wesley's Original (97.4% of cells equal). His file
+  leaves out unshipped sales orders (+5,480 in mine), shows full HDQ on-hand (-5,918), and excludes 6
+  deliveries. RP vs SAP on-hand showed 3 of them (462 273283, 544 272509, 544 273128) were received in
+  Retail Pro but never posted in SAP -> added rule 4 to `in-transit-from-sap.js` (not counted;
+  chain 93,649 -> 90,410). The other 3 (334 x2, 467) aren't received anywhere; open question to Wesley.
