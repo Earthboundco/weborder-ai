@@ -808,3 +808,4 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
   are stores 428/472, whose 11/21 receipts posted to SAP in the 9pm batch. Details in
   `data-sources.md`; whether to replace the manual in-transit is open in `open-questions.md`.
   Pipeline unchanged.
+- Decision (Wesley, same day): keep the manual in-transit for now; no pipeline change.

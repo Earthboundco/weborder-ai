@@ -71,8 +71,8 @@ Things we don't have answers for yet. Don't guess at these - ask Netto/Wesley.
   weekly, same as `ItemReplenishment`).
   **SAP candidate found 2026-11-28:** HANA `REPORTUSER."SAP_XFER_BOTH_CHANNELS"` (Flow
   `'HDQ -> Store'`, `"Status" = 'In transit'`) reproduces the manual in-transit - see
-  `data-sources.md` ("In-transit candidate"). **Open for Wesley:** switch `InTransitQty` from the
-  manual file to this view? Known gap: store receipts reach SAP in an evening batch (~9pm), so a
+  `data-sources.md` ("In-transit candidate"). **Decision (Wesley, 2026-11-28): keep the manual
+  file for now**; the view stays a documented, validated alternative. Known gap: store receipts reach SAP in an evening batch (~9pm), so a
   store that received in Retail Pro earlier that day still shows in transit in SAP (11/21: stores
   428/472, 326 combos, +1,911 units).
 - ~~On-hand source confirmation~~ **RESOLVED 2026-09-03**, **format delivered and built
