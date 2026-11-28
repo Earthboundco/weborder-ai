@@ -816,3 +816,6 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
 - Store receipt timing traced: SAP's receipt is the ITR -> store transfer (evening batch, date
   only). The Prism-side ASN/voucher status table `PRISM_ASN_STATUS` links by SAP GR # but stopped
   updating 9/15 - asked Netto (open-questions.md) whether it can be restored.
+- `in-transit-from-sap.js` reworked into THE in-transit source for any question (Wesley): lookup
+  by `--item`/`--store`, `--detail` lists the SO / delivery documents, no CSV unless `--out`,
+  `getInTransit()` exported for other scripts.
