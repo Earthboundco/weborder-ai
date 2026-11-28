@@ -835,3 +835,11 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
 - Added rule 6 (Wesley): open HDQ -> 470 (any HDQ -> store) transfer requests count as in-transit
   for the receiving store, and come off HDQ on-hand (SAP doesn't commit them; one inventory transfer
   later moves HDQ -> 470 directly). None open on 11/28; checked the filter on past request 8688.
+
+## 2026-11-28 (allocation run)
+
+- Weekly refresh (810 items), 8 files validated clean, imported, SAP item info rebuilt. Store 470 request is now populated (188 items, 3,310 requested; 3,246 allocated).
+- **One-off override for THIS run only (Wesley, 2026-11-28):** store 400 set to Store group A2 in all 11 DCS patterns in the Pattern_Store_Group DATABASE table (after the PSG import, before the run); ranks unchanged; `assets/Pattern_Store_Group.xlsx` untouched. Reason: Wesley's manual process treats 362/400 as A2 (see 11-21 comparison). Not a standing rule - Wesley will say if another change is needed; the helper script was dropped, and the next PSG import reloads the file's groups.
+- Result: 810 items, 116,640 rows, 7,159 blocked, 47,324 units, $872,949.54 at current sale price. Store 400 = group A2 on all 810 items (403 units).
+- 11-28 comparison with Wesley's `WO_allocation_long.csv`: **21 discrepancies** of ~12.7k lines. 13 = the DC-leftover-under-a-case pattern (Wes ships the raw leftover). 8 = store 470: ecommerce requests that are not whole cases (49926 48/case 25, 3786 24/case 18, 33427 23/case 4, 83687 12/case 24, 99218 12/case 18, 99379 and 99382 10/case 4) - Wes ships the exact request, we floor to cases per the 09-12 rule (incl. 470); plus knock-on 417/99379. Open question to Wesley: should 470 ship its exact request? Store 400 = A2 test matched.
+- 11-28 3-week sales top-up applied at Wesley's request: 364 combos (200 new lines / 164 increases), 1,240 units, $29,951.40, 144 items, 113 stores; 788 combos flagged, the rest already had enough stock; DC leftover ran out on 8 items (all case 1). Combined file 48,564 units / $902,900.94 vs Step 1 47,324 / $872,949.54. No markdown push this run.
