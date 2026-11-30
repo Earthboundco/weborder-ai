@@ -96,7 +96,8 @@ readable with our login. Fast (~6s for a full grouped scan).
   excluded them - asked where his in-transit came from.
 - **Rule 5 - store->store transfers (added 2026-11-28, Wesley):** every open transfer request in
   this view with `"Flow" = 'Store -> Store'` and `"Status" = 'In transit'` counts as in-transit for
-  the **receiving** store (`TransferNotReceived`) until it receives it. Nothing is done for the
+  the **receiving** store (`TransferNotReceived`) until it receives it. The unreceived remainder of a
+  "Received short (Request open)" transfer is **not** in-transit (Wesley, 2026-11-30). Nothing is done for the
   sending store: a transfer is an OWTQ created from the sender's RP slip (`"RP Slip / Remarks"`),
   the sender's RP on-hand drops at once (checked 11/28 on all 53 open transfers: RP - SAP = -qty on
   ~all lines), and SAP moves no stock until the receiver receives. Rule 4 also applies (receiver
