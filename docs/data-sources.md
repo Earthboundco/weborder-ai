@@ -123,6 +123,13 @@ readable with our login. Fast (~6s for a full grouped scan).
   but that table **stopped updating 2026-09-15** (1,007 rows, 3/17-9/15). `New_vouchers` is dead
   (last row 2007); `VOUCHER_CHECK` is empty. A live feed of `PRISM_ASN_STATUS` would remove the
   same-day lag - question for Netto in `open-questions.md`.
+- **The Retail Pro ASN number is not in SAP** (checked 2026-11-29). Retail Pro assigns it when it
+  imports the shipment, and no field on the SO (ORDR), Delivery (ODLN) or GR (OIGN) holds it. The
+  HANA `PMX_ASN*` tables are Produmex warehouse inbound (vendor) ASNs, not store ASNs. The GR -> ASN
+  gap isn't constant either (103561 -> 50423, 100148 -> 48806, 99598 -> 48658), so it can't be
+  calculated. The only link is `PRISM_ASN_STATUS` (`ASN_NO` by `TRACKING_NO` `'GR:<GR #>'`); while
+  that feed is stale, the ASN # has to come from Retail Pro. Example: 452 Eden Prairie, SO 274430 ->
+  Delivery 273273 -> GR 103561 -> ASN 50423 (number from Wesley).
 
 ## Objects we own, in `EBTAI`
 
