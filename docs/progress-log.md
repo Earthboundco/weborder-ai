@@ -873,3 +873,6 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
 - Inventory in Warehouse Report: Cost switched to the item-master Cost (`SAP_Item_Information.ItemCost`),
   per Wesley - no longer HDQ average cost. Rebuilt the 12-03-26 file; Cost now matches Wesley's example
   on every common item.
+- Added the user-level skill `dc-inventory-report` (`~/.claude/skills/dc-inventory-report/SKILL.md`,
+  Wesley's machine) for the weekly Inventory in Warehouse Report: runs the builder script and lists the
+  rules and what to report.
