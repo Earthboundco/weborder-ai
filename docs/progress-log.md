@@ -870,3 +870,6 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
   EBT Markdown, Weborder, Web View and Status (column P) are now centered
   (`build-inventory-in-warehouse-report.js`), and the P2:P4 conditional-formatting rule's font is black
   #000000 (`template.xlsx`). Applied to `Desktop\Claude files\12-03-26 Inventory in Warehouse Report.xlsx` too.
+- Inventory in Warehouse Report: Cost switched to the item-master Cost (`SAP_Item_Information.ItemCost`),
+  per Wesley - no longer HDQ average cost. Rebuilt the 12-03-26 file; Cost now matches Wesley's example
+  on every common item.

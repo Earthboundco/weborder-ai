@@ -1,7 +1,7 @@
 // Weekly "Inventory in Warehouse Report" (Wesley, 2026-12-03): one tab "DC_Qty" listing every item with
 // DC Supply > 0 in SAP, split into three groups. Live from SAP HANA, read-only.
 //
-//   DC Supply = HDQ OnHand - IsCommited (EARTHBOUND.OITW, WhsCode 'HDQ'); Cost = HDQ average cost (OITW.AvgPrice).
+//   DC Supply = HDQ OnHand - IsCommited (EARTHBOUND.OITW, WhsCode 'HDQ'); Cost = item-master Cost (SAP_Item_Information.ItemCost; Wesley 2026-12-03, not HDQ avg).
 //   Item fields from REPORTUSER.SAP_Item_Information (Department = first 2 letters of the DCS, Price = sale price).
 //   Department "Not Retail" is left out; any department other than the six retail ones is reported.
 //   Groups: Weborder=Y & Web View=Active -> "Replenishment items"; N & Active -> "Loose incense sticks";
@@ -55,7 +55,7 @@ function parseArgs(argv) {
 
 async function loadItems() {
   return hanaQuery(`
-    SELECT w."ItemCode" AS "Item", w."OnHand" - w."IsCommited" AS "DCSupply", w."AvgPrice" AS "Cost",
+    SELECT w."ItemCode" AS "Item", w."OnHand" - w."IsCommited" AS "DCSupply", i."ItemCost" AS "Cost",
            i."DEPTCODE" AS "Dept", i."DCS_CODE" AS "DCS", i."ITEMDESCRIPTION" AS "Description",
            i."RP_CASEQTY" AS "CaseQty", i."CurrentPrice" AS "Price", i."LAUNCH_CODE" AS "LaunchCode",
            i."ISTATUS" AS "IStatus", i."EBT_STR" AS "EBTStore", i."EBTMARKDOWNFLAG" AS "EBTMarkdown",
