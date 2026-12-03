@@ -203,6 +203,13 @@ async function main() {
     // Per Wesley 2026-12-03: Item #s (F) middle-aligned when the PO has 1 or 2 items, else top.
     const itemsCell = row.getCell(6);
     itemsCell.alignment = { ...(itemsCell.alignment || {}), vertical: values[6] === 1 || values[6] === 2 ? 'middle' : 'top' };
+    // Per Wesley 2026-12-03: "Waiting" in Shipment Arrival Date (D) is white Calibri 11 on #A6A6A6, wrapped.
+    if (arrival === 'Waiting') {
+      const arrivalCell = row.getCell(4);
+      arrivalCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFA6A6A6' } };
+      arrivalCell.font = { name: 'Calibri', size: 11, color: { argb: 'FFFFFFFF' } };
+      arrivalCell.alignment = { ...(arrivalCell.alignment || {}), wrapText: true };
+    }
     // Per Wesley 2026-12-03: HDQ received status (M) colored by status, Calibri 10, wrapped.
     const statusColors = rcvdStatus && (rcvdStatus === 'SAP rcvd' ? { fill: 'FFCCFFCC', font: 'FF000000' }
       : rcvdStatus.startsWith('SAP not rcvd') ? { fill: 'FFFCE4D6', font: 'FFFF0000' }

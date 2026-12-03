@@ -848,3 +848,5 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
 - `scripts/po-notes.js` formatting, per Wesley: Item #s (col F) is middle-aligned when Number of items
   (col G) is 1 or 2, else top-aligned; HDQ received status (col M) is Calibri 10, wrapped, and colored
   by status - "SAP rcvd" #CCFFCC fill / black font, "SAP not rcvd" #FCE4D6 / red, "SAP part rcvd" #F8CBAD / red.
+- `scripts/po-notes.js`: "Waiting" in Shipment Arrival Date (col D) gets #A6A6A6 fill, white Calibri 11, wrapped
+  (per Wesley; dates keep the template style).
