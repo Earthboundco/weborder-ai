@@ -10,6 +10,8 @@
 // Usage: node "scripts/MinMax file/build-minmax.js" [--out <file.xls>] <item>:<dcMin>/<dcMax>:<storeMin>/<storeMax> ...
 //    or: node "scripts/MinMax file/build-minmax.js" [--out <file.xls>] --json <instructions.json>
 //        instructions.json = [{ item, dcMin, dcMax, storeMin, storeMax }, ...]
+//    --dc-only: only the DC (HDQ) row per item (Wesley, 2026-12-03); specs are then <item>:<dcMin>/<dcMax>
+//        and storeMin/storeMax are not needed.
 // Default output: Desktop\Claude files\MinMax_YYYY-MM-DD.xls (never overwritten).
 const fs = require('fs');
 const os = require('os');
@@ -23,12 +25,14 @@ const OUT_DIR = path.join(os.homedir(), 'OneDrive - Earthbound Trading Company',
 const STORES_CSV = path.join(__dirname, 'stores.csv');
 
 function usage() {
-  console.error('Usage: node "scripts/MinMax file/build-minmax.js" [--out <file.xls>] <item>:<dcMin>/<dcMax>:<storeMin>/<storeMax> ... | --json <file>');
+  console.error('Usage: node "scripts/MinMax file/build-minmax.js" [--out <file.xls>] [--dc-only] <item>:<dcMin>/<dcMax>[:<storeMin>/<storeMax>] ... | --json <file>');
   process.exit(1);
 }
 
 function parseArgs(argv) {
   let out = null;
+  const dcOnly = argv.includes('--dc-only');
+  argv = argv.filter(a => a !== '--dc-only');
   const outIdx = argv.indexOf('--out');
   if (outIdx !== -1) {
     out = path.resolve(argv[outIdx + 1]);
@@ -40,20 +44,20 @@ function parseArgs(argv) {
     items = JSON.parse(fs.readFileSync(path.resolve(argv[1]), 'utf8'));
   } else {
     items = argv.map(spec => {
-      const m = spec.match(/^(\d+):(\d+)\/(\d+):(\d+)\/(\d+)$/);
-      if (!m) throw new Error(`bad item spec "${spec}" (expected item:dcMin/dcMax:storeMin/storeMax)`);
-      return { item: +m[1], dcMin: +m[2], dcMax: +m[3], storeMin: +m[4], storeMax: +m[5] };
+      const m = dcOnly ? spec.match(/^(\d+):(\d+)\/(\d+)$/) : spec.match(/^(\d+):(\d+)\/(\d+):(\d+)\/(\d+)$/);
+      if (!m) throw new Error(`bad item spec "${spec}" (expected item:dcMin/dcMax${dcOnly ? '' : ':storeMin/storeMax'})`);
+      return dcOnly ? { item: +m[1], dcMin: +m[2], dcMax: +m[3] } : { item: +m[1], dcMin: +m[2], dcMax: +m[3], storeMin: +m[4], storeMax: +m[5] };
     });
   }
   if (!items.length) throw new Error('no items given');
   for (const it of items) {
-    const nums = [it.item, it.dcMin, it.dcMax, it.storeMin, it.storeMax];
+    const nums = dcOnly ? [it.item, it.dcMin, it.dcMax] : [it.item, it.dcMin, it.dcMax, it.storeMin, it.storeMax];
     if (!nums.every(Number.isInteger)) throw new Error(`non-integer value for item ${it.item}`);
-    if (it.dcMin > it.dcMax || it.storeMin > it.storeMax) throw new Error(`min > max for item ${it.item}`);
+    if (it.dcMin > it.dcMax || (!dcOnly && it.storeMin > it.storeMax)) throw new Error(`min > max for item ${it.item}`);
   }
   if (new Set(items.map(i => i.item)).size !== items.length) throw new Error('duplicate item numbers');
   const today = new Date().toLocaleDateString('en-CA');
-  return { out: out || path.join(OUT_DIR, `MinMax_${today}.xls`), items };
+  return { out: out || path.join(OUT_DIR, `MinMax_${today}.xls`), items, dcOnly };
 }
 
 function readStores() {
@@ -82,7 +86,7 @@ async function checkItems(items) {
 }
 
 async function main() {
-  const { out, items } = parseArgs(process.argv.slice(2));
+  const { out, items, dcOnly } = parseArgs(process.argv.slice(2));
   if (fs.existsSync(out)) throw new Error(`${out} already exists - not overwriting`);
   const stores = readStores();
   try {
@@ -101,7 +105,7 @@ async function main() {
   fs.writeFileSync(tmp, JSON.stringify(items));
   try {
     const ps = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'fill-master.ps1'),
-      '-Master', MASTER, '-Instructions', tmp, '-Out', out, '-StoresCsv', STORES_CSV], { encoding: 'utf8' });
+      '-Master', MASTER, '-Instructions', tmp, '-Out', out, '-StoresCsv', STORES_CSV, ...(dcOnly ? ['-DcOnly'] : [])], { encoding: 'utf8' });
     process.stdout.write(ps.stdout);
     if (ps.status !== 0) throw new Error(`fill-master.ps1 failed:\n${ps.stderr}`);
   } finally {

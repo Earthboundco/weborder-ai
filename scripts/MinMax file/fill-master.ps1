@@ -1,6 +1,7 @@
 # Excel COM half of build-minmax.js: copies Wesley's "Master file for Claude.xls", loads the items into
 # its Draft table, trims it and resets the names his Access upload form reads. Called by
-# build-minmax.js with a JSON file of [{ item, dcMin, dcMax, storeMin, storeMax }, ...].
+# build-minmax.js with a JSON file of [{ item, dcMin, dcMax, storeMin, storeMax }, ...]. With -DcOnly each
+# item gets only its DC row (000/0) and storeMin/storeMax are not used.
 #
 # Master layout (2026-11-10): header row 1, columns A:K (A:C hidden), D CODE, E ID, G ITEM_NO, J MIN,
 # K MAX; rows 2-8001 = 8000 data rows, rows 2-161 already hold the 160 CODE/ID pairs as text;
@@ -10,16 +11,18 @@ param(
   [Parameter(Mandatory)] [string] $Master,
   [Parameter(Mandatory)] [string] $Instructions,
   [Parameter(Mandatory)] [string] $Out,
-  [Parameter(Mandatory)] [string] $StoresCsv
+  [Parameter(Mandatory)] [string] $StoresCsv,
+  [switch] $DcOnly
 )
 $ErrorActionPreference = 'Stop'
 
 $MASTER_ROWS = 8000
 $STORE_ROWS = 160
+$perItem = if ($DcOnly) { 1 } else { $STORE_ROWS }
 # Windows PowerShell 5.1 emits a JSON array as one object; the ForEach unrolls it
 $items = @(Get-Content $Instructions -Raw | ConvertFrom-Json | ForEach-Object { $_ })
 $stores = @(Import-Csv $StoresCsv)
-$n = $items.Count * $STORE_ROWS
+$n = $items.Count * $perItem
 $lastRow = $n + 1
 
 if (Test-Path $Out) { throw "$Out already exists - not overwriting" }
@@ -55,13 +58,13 @@ try {
   }
   if ($ws.Range("D$($lastRow + 1)").Formula -ne 'end') { throw "row $($lastRow + 1) is not the end row" }
 
-  # CODE/ID block for every item after the first
-  $block = $ws.Range('D2:E161')
-  for ($k = 1; $k -lt $items.Count; $k++) { $block.Copy($ws.Range("D$(2 + $k * $STORE_ROWS)")) | Out-Null }
+  # CODE/ID block (DC row, plus the stores unless -DcOnly) for every item after the first
+  $block = $ws.Range("D2:E$(1 + $perItem)")
+  for ($k = 1; $k -lt $items.Count; $k++) { $block.Copy($ws.Range("D$(2 + $k * $perItem)")) | Out-Null }
 
   $itemNo = @(); $min = @(); $max = @()
   foreach ($it in $items) {
-    for ($i = 0; $i -lt $STORE_ROWS; $i++) {
+    for ($i = 0; $i -lt $perItem; $i++) {
       $itemNo += [double]$it.item
       if ($i -eq 0) { $min += [double]$it.dcMin; $max += [double]$it.dcMax }
       else { $min += [double]$it.storeMin; $max += [double]$it.storeMax }
@@ -88,7 +91,7 @@ try {
   $v = $ws.Range("A2:K$lastRow").Value2
   $err = 0
   for ($r = 1; $r -le $n; $r++) {
-    $it = $items[[math]::Floor(($r - 1) / $STORE_ROWS)]; $s = $stores[($r - 1) % $STORE_ROWS]; $dc = ($s.CODE -eq '000')
+    $it = $items[[math]::Floor(($r - 1) / $perItem)]; $s = $stores[($r - 1) % $perItem]; $dc = ($s.CODE -eq '000')
     if ($v[$r, 4] -isnot [string] -or "$($v[$r, 4])" -ne $s.CODE -or "$($v[$r, 5])" -ne $s.ID -or $v[$r, 7] -ne $it.item -or
         $v[$r, 10] -ne $(if ($dc) { $it.dcMin } else { $it.storeMin }) -or $v[$r, 11] -ne $(if ($dc) { $it.dcMax } else { $it.storeMax })) { $err++ }
   }
@@ -96,7 +99,7 @@ try {
   if ($xl.WorksheetFunction.CountA($ws.Rows($lastRow + 1)) -ne 0) { throw 'rows found after the table' }
   if ($xl.WorksheetFunction.CountA($ws.Range('L:N')) -ne 0) { throw 'cells found past column K' }
   foreach ($nm in $wb.Names) { if ($nm.Visible) { "Name $($nm.Name) -> $($nm.RefersTo)" } }
-  "Verified $n rows ($($items.Count) item(s) x $STORE_ROWS), last row $lastRow"
+  "Verified $n rows ($($items.Count) item(s) x $perItem), last row $lastRow"
   $wb.Close($false); $wb = $null
 } catch {
   if ($wb) { $wb.Close($false) }
