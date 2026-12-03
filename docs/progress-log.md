@@ -850,3 +850,14 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
   by status - "SAP rcvd" #CCFFCC fill / black font, "SAP not rcvd" #FCE4D6 / red, "SAP part rcvd" #F8CBAD / red.
 - `scripts/po-notes.js`: "Waiting" in Shipment Arrival Date (col D) gets #A6A6A6 fill, white Calibri 11, wrapped
   (per Wesley; dates keep the template style).
+- New weekly process (Wesley): **Inventory in Warehouse Report** -
+  `scripts/Inventory in Warehouse Report/build-inventory-in-warehouse-report.js` (format from `template.xlsx`
+  in the same folder = Wesley's 12-03-26 example). Live from SAP: items with DC Supply (HDQ OnHand -
+  IsCommited) > 0, "Not Retail" left out, grouped Y/Active (replenishment), N/Active (loose incense),
+  N/Inactive (on hold); other combos and other departments are reported and left out (Wesley). Cost =
+  HDQ average cost (OITW.AvgPrice, Wesley's answer) - note Wesley's example had the item-master Cost
+  (`ItemCost`, e.g. 9159 $4.20 vs HDQ avg $5.50). On-hold check: "ok" if never delivered HDQ -> retail
+  store (ODLN/DLN1, C00xxx, not C00470, not canceled) or first such delivery created this Sun-Sat week,
+  else "To be checked" (red). Q3 keeps the fixed 24. Output `Desktop\Claude files\<MM-DD-YY> Inventory in
+  Warehouse Report.xlsx`. 12-03 run: 840 / 24 / 87 items, 32 to be checked (mostly the 11/23 launch items
+  that were set N/Inactive on 11/27-12/02).
