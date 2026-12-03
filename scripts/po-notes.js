@@ -200,6 +200,19 @@ async function main() {
       cell.style = JSON.parse(JSON.stringify(styles[c - 1]));
       cell.value = values[c - 1];
     }
+    // Per Wesley 2026-12-03: Item #s (F) middle-aligned when the PO has 1 or 2 items, else top.
+    const itemsCell = row.getCell(6);
+    itemsCell.alignment = { ...(itemsCell.alignment || {}), vertical: values[6] === 1 || values[6] === 2 ? 'middle' : 'top' };
+    // Per Wesley 2026-12-03: HDQ received status (M) colored by status, Calibri 10, wrapped.
+    const statusColors = rcvdStatus && (rcvdStatus === 'SAP rcvd' ? { fill: 'FFCCFFCC', font: 'FF000000' }
+      : rcvdStatus.startsWith('SAP not rcvd') ? { fill: 'FFFCE4D6', font: 'FFFF0000' }
+      : rcvdStatus.startsWith('SAP part rcvd') ? { fill: 'FFF8CBAD', font: 'FFFF0000' } : null);
+    if (statusColors) {
+      const statusCell = row.getCell(13);
+      statusCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: statusColors.fill } };
+      statusCell.font = { name: 'Calibri', size: 10, color: { argb: statusColors.font } };
+      statusCell.alignment = { ...(statusCell.alignment || {}), wrapText: true };
+    }
     row.commit();
     console.log(`PO ${po}: ${vendors[0] || '?'} | ${items.length} item(s) | ${source || '?'} | ${values[17] || '?'} | ${rcvdStatus || '?'} | "${product || ''}"`);
   });
