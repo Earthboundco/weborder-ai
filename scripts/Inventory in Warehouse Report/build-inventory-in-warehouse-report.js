@@ -157,7 +157,8 @@ async function main() {
       cell.value = name;
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: g.fill }, bgColor: { indexed: 64 } };
       cell.font = { bold: true, size: 11, color: { argb: g.font }, name: 'Calibri', family: 2, scheme: 'minor' };
-      cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+      // headers of the centered columns are centered too (Wesley, 2026-12-03); the others stay left
+      cell.alignment = { horizontal: CENTER.has(name) ? 'center' : 'left', vertical: 'middle', wrapText: true };
     });
     r++;
     for (const rec of groups.get(g.key)) {

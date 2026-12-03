@@ -861,3 +861,12 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
   else "To be checked" (red). Q3 keeps the fixed 24. Output `Desktop\Claude files\<MM-DD-YY> Inventory in
   Warehouse Report.xlsx`. 12-03 run: 840 / 24 / 87 items, 32 to be checked (mostly the 11/23 launch items
   that were set N/Inactive on 11/27-12/02).
+
+## 2026-12-03
+- `scripts/MinMax file/build-minmax.js` gained `--dc-only` (Wesley: "I only need the min/max for the DC"):
+  one DC row (000/0) per item, specs `item:dcMin/dcMax`; `fill-master.ps1 -DcOnly` does the rest as before.
+  First run: `Desktop\Claude files\MinMax_2026-12-03.xls`, 20 items from his DCminmax.xlsx.
+- Inventory in Warehouse Report corrections (Wesley): the headers Case qty, DC Supply, Cost, Price, EBT Store,
+  EBT Markdown, Weborder, Web View and Status (column P) are now centered
+  (`build-inventory-in-warehouse-report.js`), and the P2:P4 conditional-formatting rule's font is black
+  #000000 (`template.xlsx`). Applied to `Desktop\Claude files\12-03-26 Inventory in Warehouse Report.xlsx` too.
