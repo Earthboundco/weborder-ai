@@ -876,3 +876,8 @@ just query the existing loaded set/`AllocationResults` filtered to one item).
 - Added the user-level skill `dc-inventory-report` (`~/.claude/skills/dc-inventory-report/SKILL.md`,
   Wesley's machine) for the weekly Inventory in Warehouse Report: runs the builder script and lists the
   rules and what to report.
+
+## 2026-12-07 - Store restock request review (523 Corpus Christi)
+- New `scripts/Store product requests/store-request-review.js --store <code> --items a,b-c,...`: per item HDQ DC Supply, 470 on-hand, store on-hand + in-transit (in-transit-from-sap.js), first receipt at the store, 4/8-week sales, weeks of supply, need to 8 weeks, and suggested store senders (sender keeps 8 weeks; same state first). Output `<MM-DD-YY> <store> Restock Request Review.xlsx` in Desktop\Claude files.
+- 523 request (17 styles, 59 items, item numbers found on earthboundtrading.com): DC has almost nothing (only 99282 and 2 butterfly jacket sizes); 161 units could come from other stores, mostly Texas. 99285, 99284 and the butterfly jacket 99032-99036 were never sent to 523 (limited ~57-store distribution) - 470 holds 63 / 55 / 125.
+- Same day: added `--max-senders N` (exhaustive best set of up to N sending stores, most units covered; `--same-state` limits to the store's state). For 523, 4 Texas stores cover 114 of 161 units (any state: 121 from CO/AR/WI). Built the 4 transfers (326 Deerbrook 48, 376 Stonebriar 25, 481 Waco 22, 321 Lubbock 19; $4,299.30) with Sales_Inventory_analysis build-transfer-instructions.js; xlsx + PDF + plan JSON in Desktop\Claude files\523 transfers.
